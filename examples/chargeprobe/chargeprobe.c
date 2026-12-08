@@ -1,0 +1,479 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments (the boot guard, the update entry and the
+ * serial console are examples/hwtest's) */
+/* The charger probe for the FM-1: it only reads, and shows what the chip's power registers say. It answers one question:
+ * does anything in the chip follow USB power or the charger on this unit? (felucca-bsp and fm1-base's
+ * plat_battery_charging take three of them, from the AC79 SDK's p33.h, as the charger's state.)
+ *
+ *   screen   four rows, each a register of the chip's power block (P33) as eight cells, bit 7 at the left, lit = 1, and
+ *            its value in hex at the right:
+ *              A1  P3_LDO5V_CON  bit 5 (cyan) LDO5V_DET: 5 V on the chip's supply pin
+ *              1A  P3_CHG_CON0   bit 0 (yellow) CHARGE_EN: the chip's own charger is on
+ *              19  P3_CHG_READ   bit 0 (green) the charge-full flag
+ *              06  P3_ANA_CON6   a register that always reads, the low 3 bits 011 under M-VAVE's bootloader: a row of
+ *                                zeros here means the reads fail, not that nothing changed
+ *            BATT the battery's ADC reading (PB1's divider, counts of 1023, a 16-reading average) and a bar
+ *            USB  red: not configured, blinking green: a computer has configured the device
+ *            bottom left, small: the flash chip's JEDEC id (856014 older units, B36014 newer)
+ *   serial   CDC at 115200 8N1 (the rate is ignored): a status line every 250 ms, and h help, p print now, d dump all 256
+ *            P33 registers, c last crash, u UBOOT, r reboot
+ *
+ * Nothing is written to the power registers: the image reads, draws and sits behind the update entry. Two boots in a row
+ * that never reach the main loop's "healthy" point drop into UBOOT, so a bad build can be replaced; the installer
+ * (tools/fm1_install.py, or a web installer) replaces it over USB-MIDI like any firmware. */
+#include <stdint.h>
+#define FELUCCA_CDC 1
+#define FELUCCA_OTA 1             /* the update entry: the installer can replace the probe over USB-MIDI */
+#define FELUCCA_ID "FM-1_1300"    /* the identity the installer sees, == the package's (fm1pkg.py --product) */
+#define RING_PUBLISH() __asm__ volatile("" ::: "memory")
+#include "fm1_time.h"
+#include "fm1_sys.h"
+#include "fm1_irq.h"
+#include "fm1_guard.h"
+#include "fm1_timer.h"
+#include "fm1_adc.h"
+#include "fm1_lcd.h"
+#include "fm1_flash.h"
+#include "libc.c"
+#include "usb.c"
+#include "ota.c"
+
+extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
+extern uint32_t _rt_start[], _rt_end[], _rt_load[];   /* code that runs from RAM: the flash driver (fm1_flash.h) */
+
+static volatile uint32_t ms;
+static uint32_t boots_ok;
+/* volatile (felucca-bsp#17): see examples/hwtest */
+static volatile struct { uint32_t magic, pending, failed; } guard __attribute__((section(".noinit")));
+void fm1_alnk0_irq(void) {}                     /* isr_alnk0 is linked but no audio runs */
+
+void fm1_timer5_irq(void)                       /* 10 kHz: ms, USB at 2 kHz */
+{
+    static uint32_t sub, last, acc;
+    uint32_t t = fm1_ticks();
+    fm1_timer5_ack();
+    acc += t - last;
+    last = t;
+    while (acc >= 1000u * FM1_TICKS_PER_US) {
+        acc -= 1000u * FM1_TICKS_PER_US;
+        ms++;
+    }
+    if (++sub == 5u) {
+        sub = 0;
+        usb_poll();
+    }
+}
+extern void isr_timer5(void);
+
+enum { RED = 0xF800, GRN = 0x07E0, WHT = 0xFFFF, BLK = 0, DIM = 0x2104, GRY = 0x8410, CYN = 0x07FF, YEL = 0xFFE0 };
+
+/* ---- the update (ota.c): the installer's M-UPGRADE session over USB-MIDI ---- */
+static uint8_t flash_ok;                        /* the expected flash part: the update may write it */
+static uint32_t jedec;                          /* the flash chip's id */
+static uint32_t ota_now_ms(void) { return ms; }
+static void ota_idle(void) { fm1_wdt_feed(); }
+static int ota_in_area(uint32_t off, uint32_t n) { return FL_IN(off, n, OTA_AREA, OTA_AREA + OTA_AREA_LEN); }
+static int ota_erase(uint32_t off)
+{
+    uint32_t took;
+    if (!ota_in_area(off, 0x1000u) || (off & 0xFFFu))
+        return -8;
+    return fl_erase4k(off, &took);
+}
+static int ota_prog(uint32_t off, const void *p, uint32_t n)
+{
+    if (!ota_in_area(off, n))
+        return -8;
+    return fl_write(off, p, n);
+}
+static int ota_fread(uint32_t off, void *p, uint32_t n)
+{
+    return fl_read(off, p, n);
+}
+static void ota_show(uint32_t step, int32_t code)   /* the steps as a bar across the bottom; red on a failure */
+{
+    fm1_lcd_fill_rect(0, 200, 240, 24, BLK);
+    if (step < 9u)
+        fm1_lcd_fill_rect(0, 200, (step > 6u ? 6u : step) * 40u, 24, CYN);
+    else
+        fm1_lcd_fill_rect(0, 200, 240, 24, code == 1 ? GRN : RED);
+}
+static void ota_commit(const uint8_t *parm)
+{
+    guard.pending = 0;                          /* an intentional reset, not a failed boot */
+    guard.failed = 0;
+    usb_detach();
+    fm1_delay_ms(30);
+    fm1_enter_update(parm);
+}
+
+/* a fault: red screen, then reset; the record in fm1_crash survives and is shown on the next boot ('c') */
+static void fm1_fault(const fm1_crash_t *c)
+{
+    (void)c;
+    fm1_lcd_fill_rect(0, 0, 240, 240, RED);
+    fm1_delay_ms(1500);
+    fm1_reboot();
+}
+
+/* ---- text: a 5 x 7 face of the digits, A-F (hex) and the few letters the labels use; a glyph is seven rows of five bits,
+ * the leftmost pixel the highest, drawn as runs of rectangles (the panel driver has nothing but rectangles) ---- */
+static const uint8_t FONT[][7] = {
+    { 0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E },   /* 0 */
+    { 0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E },   /* 1 */
+    { 0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F },   /* 2 */
+    { 0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E },   /* 3 */
+    { 0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02 },   /* 4 */
+    { 0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E },   /* 5 */
+    { 0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E },   /* 6 */
+    { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 },   /* 7 */
+    { 0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E },   /* 8 */
+    { 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C },   /* 9 */
+    { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 },   /* A */
+    { 0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E },   /* B */
+    { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E },   /* C */
+    { 0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E },   /* D */
+    { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F },   /* E */
+    { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10 },   /* F */
+    { 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10 },   /* P */
+    { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 },   /* R */
+    { 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F },   /* G */
+    { 0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E },   /* S */
+    { 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 },   /* T */
+    { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E },   /* U */
+    { 0, 0, 0, 0, 0, 0, 0 },                         /* blank */
+};
+static uint32_t glyph(char c)
+{
+    if (c >= '0' && c <= '9')
+        return (uint32_t)(c - '0');
+    if (c >= 'A' && c <= 'F')
+        return 10u + (uint32_t)(c - 'A');
+    switch (c) {
+    case 'P': return 16;
+    case 'R': return 17;
+    case 'G': return 18;
+    case 'S': return 19;
+    case 'T': return 20;
+    case 'U': return 21;
+    }
+    return 22;
+}
+static void text(uint32_t x, uint32_t y, uint32_t sc, const char *s, uint16_t col)
+{
+    for (; *s; s++, x += 6u * sc) {
+        const uint8_t *g = FONT[glyph(*s)];
+        uint32_t row, c;
+        for (row = 0; row < 7u; row++)
+            for (c = 0; c < 5u;) {
+                uint32_t run = 0;
+                while (c + run < 5u && ((g[row] >> (4u - (c + run))) & 1u))
+                    run++;
+                if (run) {
+                    fm1_lcd_fill_rect(x + c * sc, y + row * sc, run * sc, sc, col);
+                    c += run;
+                } else
+                    c++;
+            }
+    }
+}
+static void hex_str(char *b, uint32_t v, uint32_t digits)
+{
+    while (digits--)
+        *b++ = "0123456789ABCDEF"[(v >> (4u * digits)) & 15u];
+    *b = 0;
+}
+static void dec_str(char *b, uint32_t v)
+{
+    char t[10];
+    uint32_t n = 0;
+    do { t[n++] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    while (n)
+        *b++ = t[--n];
+    *b = 0;
+}
+
+/* ---- the registers: read four times a second, interrupts off (the P33 bus is shared) ---- */
+static const uint8_t REG_ADDR[4] = { 0xA1, 0x1A, 0x19, 0x06 };   /* P3_LDO5V_CON, P3_CHG_CON0, P3_CHG_READ, P3_ANA_CON6 */
+static const uint8_t REG_BIT[4] = { 5, 0, 0, 8 };                 /* the bit the SDK reads (8: none) */
+static const uint16_t REG_COL[4] = { CYN, YEL, GRN, WHT };
+static const char *const REG_NAME[4] = { "A1", "1A", "19", "06" };
+static uint8_t reg_val[4];
+static void regs_poll(void)
+{
+    uint32_t i;
+    fm1_irq_off();
+    for (i = 0; i < 4u; i++)
+        reg_val[i] = fm1_p33_read(REG_ADDR[i]);
+    fm1_irq_on();
+}
+
+/* ---- layout (240 x 240) ---- */
+#define REG_Y(r) (6u + (r) * 38u)
+#define CELL_X 46u
+#define CELL_W 16u
+#define CELL_H 28u
+#define HEX_X 196u
+#define BAT_Y 156u
+#define BAR_Y 182u
+#define USB_Y 198u
+#define NONE 0x1000u                            /* nothing drawn yet (the screen was cleared) */
+static uint32_t reg_shown[4], batt_shown, bar_shown, usb_shown;
+
+static void draw_static(void)
+{
+    uint32_t r;
+    char b[8];
+    fm1_lcd_fill_rect(0, 0, 240, 240, BLK);
+    for (r = 0; r < 4u; r++) {
+        text(4, REG_Y(r) + 4u, 3, REG_NAME[r], WHT);
+        reg_shown[r] = NONE;
+    }
+    text(4, BAT_Y, 3, "BATT", WHT);
+    text(4, USB_Y, 3, "USB", WHT);
+    hex_str(b, jedec, 6);
+    text(4, 226, 2, b, GRY);
+    batt_shown = bar_shown = usb_shown = NONE;
+}
+static void draw_reg(uint32_t r)
+{
+    uint32_t v = reg_val[r], d = reg_shown[r] == NONE ? 0xFFu : reg_shown[r] ^ v, b;
+    char s[4];
+    if (!d && reg_shown[r] != NONE)
+        return;
+    for (b = 0; b < 8u; b++)
+        if (d & (1u << b))
+            fm1_lcd_fill_rect(CELL_X + (7u - b) * (CELL_W + 2u), REG_Y(r), CELL_W, CELL_H,
+                              !((v >> b) & 1u) ? DIM : b == REG_BIT[r] ? REG_COL[r] : WHT);
+    if (d) {
+        fm1_lcd_fill_rect(HEX_X, REG_Y(r) + 4u, 40, 21, BLK);
+        hex_str(s, v, 2);
+        text(HEX_X, REG_Y(r) + 4u, 3, s, WHT);
+    }
+    reg_shown[r] = v;
+}
+static void draw_batt(uint32_t v)               /* the average, counts of 1023: a number and a bar */
+{
+    uint32_t w = v * 232u / 1023u;
+    char s[6];
+    if (v != batt_shown) {
+        batt_shown = v;
+        fm1_lcd_fill_rect(92, BAT_Y, 140, 21, BLK);
+        dec_str(s, v);
+        text(92, BAT_Y, 3, s, GRN);
+    }
+    if (w != bar_shown) {                       /* each part once (lit, then the rest dim): no flash on a redraw */
+        bar_shown = w;
+        if (w)
+            fm1_lcd_fill_rect(4, BAR_Y, w, 10, GRN);
+        if (w < 232u)
+            fm1_lcd_fill_rect(4u + w, BAR_Y, 232u - w, 10, DIM);
+    }
+}
+static void draw_usb(uint32_t now)
+{
+    uint32_t st = usb.config ? 1u + ((now >> 9) & 1u) : 0u;    /* 0 red: not configured; 1, 2 green and dim: blinking */
+    if (st == usb_shown)
+        return;
+    usb_shown = st;
+    fm1_lcd_fill_rect(204, USB_Y - 3u, 28, 28, st == 0u ? RED : st == 1u ? GRN : DIM);
+}
+
+/* ---- serial console ---- */
+static void put(char c)
+{
+    if (!cdc.dtr || co_w - co_r >= CO_N)
+        return;
+    cdc_out[co_w % CO_N] = (uint8_t)c;
+    RING_PUBLISH();
+    co_w++;
+}
+static void puts_(const char *s) { while (*s) put(*s++); }
+static void putd(const char *k, uint32_t v)
+{
+    char b[10];
+    uint32_t n = 0;
+    puts_(k);
+    do { b[n++] = (char)('0' + v % 10u); v /= 10u; } while (v);
+    while (n)
+        put(b[--n]);
+    put(' ');
+}
+static void puthex(const char *k, uint32_t v)
+{
+    uint32_t i;
+    puts_(k);
+    for (i = 8; i--;)
+        put("0123456789ABCDEF"[(v >> (4u * i)) & 15u]);
+    put(' ');
+}
+static void puthex2(uint32_t v)
+{
+    put("0123456789ABCDEF"[(v >> 4) & 15u]);
+    put("0123456789ABCDEF"[v & 15u]);
+    put(' ');
+}
+
+static uint32_t batt_avg;
+static void status(void)
+{
+    puts_("chargeprobe ");
+    putd("ms=", ms);
+    putd("batt=", batt_avg);
+    puthex("ldo5v=", reg_val[0]); puthex("chgcon=", reg_val[1]); puthex("chgread=", reg_val[2]); puthex("ana6=", reg_val[3]);
+    putd("p33err=", fm1_p33_timeouts);
+    putd("usb_cfg=", usb.config);
+    puthex("jedec=", jedec);
+    puts_("\r\n");
+}
+static void p33_dump(void)                      /* every register of the chip's power block, read only: 16 a line */
+{
+    uint32_t a, i;
+    uint8_t v[256];
+    fm1_irq_off();
+    for (a = 0; a < 256u; a++)
+        v[a] = fm1_p33_read(a);
+    fm1_irq_on();
+    for (a = 0; a < 256u; a += 16u) {
+        puthex2(a);
+        puts_(": ");
+        for (i = 0; i < 16u; i++)
+            puthex2(v[a + i]);
+        puts_("\r\n");
+    }
+    putd("p33err=", fm1_p33_timeouts);
+    puts_("\r\n");
+}
+
+static void command(char c)
+{
+    switch (c) {
+    case 'h':
+        puts_("h help, p print, d dump the power registers, c last crash, u UBOOT, r reboot\r\n");
+        break;
+    case 'p':
+        status();
+        break;
+    case 'd':
+        p33_dump();
+        break;
+    case 'c':                                   /* the last crash, if any */
+        if (fm1_crash.magic != FM1_CRASH_MAGIC) {
+            puts_("no crash on record\r\n");
+            break;
+        }
+        putd("count=", fm1_crash.count); putd("vec=", fm1_crash.vec); putd("up_ms=", fm1_crash.uptime_ms);
+        puthex("pc=", fm1_crash.pc); puthex("rets=", fm1_crash.rets); puthex("emu=", fm1_crash.emu);
+        puthex("dbg=", fm1_crash.dbg); puthex("sp=", fm1_crash.sp);
+        puts_("\r\n");
+        break;
+    case 'u':
+        puts_("UBOOT\r\n");
+        fm1_delay_ms(30);
+        usb_detach();
+        fm1_enter_uboot();
+        break;
+    case 'r':
+        puts_("reboot\r\n");
+        fm1_delay_ms(30);
+        usb_detach();
+        fm1_reboot();
+        break;
+    }
+}
+
+static void app_main(void)
+{
+    uint32_t i, last_status = 0, last_bar = 0, last_regs = 0;
+    int32_t batt_acc = 0;
+    jedec = fl_jedec();
+    flash_ok = jedec == 0x856014u || jedec == 0xB36014u;   /* the 1 MiB parts: Puya P25Q80 (stock), UC25HQ80 (newer units) */
+    if (flash_ok)
+        ota_boot_cleanup();                     /* what an interrupted update left behind */
+    fm1_lcd_init();
+    regs_poll();
+    draw_static();
+    fm1_adc_init();
+    usb_start();
+    fm1_timer5_start(isr_timer5, 4);
+    fm1_guard_lock_top();
+    fm1_irq_enable_all();
+    fm1_lcd_backlight(1);
+    if (fm1_crash.magic == FM1_CRASH_MAGIC)     /* a yellow mark in the corner: the last run crashed ('c' has the details) */
+        fm1_lcd_fill_rect(232, 232, 8, 8, YEL);
+    for (;;) {
+        uint32_t now = ms;
+        fm1_wdt_feed();
+        usb_retry(now);
+        if (usb.uboot_req)                      /* the SysEx soft key */
+            command('u');
+        ota_service();                          /* the installer's handshake */
+        if (usb.ota_req) {                      /* and its update: commits and resets, or comes back */
+            usb.ota_req = 0;
+            if (flash_ok)
+                ota_session();
+            draw_static();
+        }
+        if (!boots_ok && now > 2000u) {         /* it runs: the next boot is not a loop */
+            boots_ok = 1;
+            guard.pending = 0;
+            guard.failed = 0;
+        }
+        if (now - last_bar >= 100u) {           /* the battery: ten readings a second, a 16-reading average (as fm1-base's) */
+            int32_t b = fm1_adc_read(FM1_ADC_BATT);
+            last_bar = now;
+            if (b > 0) {
+                batt_acc = batt_acc ? batt_acc - (batt_acc >> 4) + b : b << 4;
+                batt_avg = (uint32_t)((batt_acc + 8) >> 4);
+            }
+        }
+        if (now - last_regs >= 250u) {
+            last_regs = now;
+            regs_poll();
+        }
+        for (i = 0; i < 4u; i++)
+            draw_reg(i);
+        draw_batt(batt_avg);
+        draw_usb(now);
+        while (ci_r != ci_w) {
+            char c = (char)cdc_in[ci_r % CI_N];
+            ci_r++;
+            command(c);
+        }
+        if (now - last_status >= 250u) {
+            last_status = now;
+            status();
+        }
+    }
+}
+
+void fm1_cstart(void)
+{
+    uint32_t *s, *d;
+    fm1_time_init();
+    fm1_wdt_arm(0x0D);
+    if (guard.magic != 0x48575431u || guard.pending > 1u || guard.failed > 1u) {   /* they only ever hold 0 or 1 */
+        guard.magic = 0x48575431u;
+        guard.failed = 0;
+        guard.pending = 0;
+    }
+    if (guard.pending)
+        guard.failed++;
+    guard.pending = 1;
+    if (guard.failed >= 2u) {
+        guard.failed = 0;
+        guard.pending = 0;
+        fm1_enter_uboot();
+    }
+    fm1_irq_init();
+    for (d = _bss_start; d < _bss_end; d++)
+        *d = 0;
+    for (s = _data_load, d = _data_start; d < _data_end; s++, d++)
+        *d = *s;
+    for (s = _rt_load, d = _rt_start; d < _rt_end; s++, d++)    /* the flash driver, run from RAM */
+        *d = *s;
+    fm1_guard_enable(FM1_GUARD_STACK | FM1_GUARD_WRITE | FM1_GUARD_BUS | FM1_GUARD_PC);
+    app_main();
+    for (;;)
+        ;
+}
