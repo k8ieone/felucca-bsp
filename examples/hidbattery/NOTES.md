@@ -10,7 +10,7 @@ unless it says otherwise; "unverified" means exactly that.
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | PR sent |
 | fm1-base | `battery-filter-deadzone` | 2fef3b7 | the slow average's `/ 16` dead zone (`device/batt_filter.h`) | PR sent |
 | fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR sent; wants more unit samples |
-| fm1-base | `battery-volts` | 1f65193 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
+| fm1-base | `battery-volts` | 83dc045 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
 | felucca-bsp | `hid-battery` | 548f647 | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready, based on upstream 1469240: rebase first |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
 | felucca-bsp | `chargeprobe` | 2cee859 | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
@@ -35,12 +35,15 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
 | 581 | 3.8415 V | charging |
 | 582 | 3.843 V | charging |
 | 605 | 3.997 V | charging (the screen: 3.999 V, 79 %) |
+| 597 | 3.949 V | USB unplugged: it read 599-598, then settled on 597 (the charger was removed at 605) |
 
-- A line through zero: **6.611 mV per count**, all points within 5 mV (a count is 6.6 mV). `BATT_UV_PER_COUNT` is 6610. So the
-  divider is near 1:2 on a 3.3 V reference. A free fit gives +57 mV of offset, 1.7 standard errors from none; it is the
-  first point being on the cell and the rest on the charger, which reads about 40 mV high.
-- **On the charger the cell reads about 40 mV high** (3.649 V on the cell, then 3.693 V charging, at about the same charge).
-  Worth about 5-6 points of percentage at 3.7 V. The percentage assumes the cell at rest.
+- A line through zero: **6.612 mV per count** (6.613 on the two points at rest, 6.611 on the charging ones), all eight points
+  within 5 mV (a count is 6.6 mV). `BATT_UV_PER_COUNT` is 6610. So the divider is near 1:2 on a 3.3 V reference. The scale is
+  the same on the cell and on the charger. (An all-points free fit gave +57 mV of offset, 1.7 standard errors from none.)
+- **On the charger the cell reads high, about 45 mV (7 counts)**: 3.649 V on the cell then 3.693 V just after plugging in (3.65 V);
+  3.997 V charging then 3.949 V once unplugged (4.0 V), at about 0.3 A. About 7 points of percentage near the top
+  (71-72 % at rest where the charging reading said 79 %). The percentage assumes the cell at rest. The offset presumably depends on
+  the charge current: not measured near full. Nothing is subtracted in the firmware (the chip cannot see the charger).
 - The PMU channels (`vbat4` and friends) have a different scale and do not fit this line; ignore them.
 - Not measured: under load (JIANT's NOW reading is noisy and sags; compare it with the probe on the same battery state),
   a second unit, a newer unit (flash 0xB36014), the charger LED's colour while measuring, below 3.65 V.
