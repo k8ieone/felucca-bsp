@@ -11,6 +11,7 @@ Small FM-1 firmware that exercises this repository on real hardware. It is a tes
 | --- | --- |
 | Screen | Six colour bars (red, green, blue, white, yellow, cyan) at the top: panel and colour order. |
 | Knob, battery | Two bars: MASTER pot and battery level (ADC). |
+| Supply | Three rows of eight cells under the battery bar: the bits of the chip's power registers P3_LDO5V_CON (0xA1), P3_CHG_CON0 (0x1A) and P3_CHG_READ (0x19), bit 7 at the left, read twice a second. Lit = 1; the bit fm1-base's `plat_battery_charging` reads is coloured (5 V present cyan, charger on yellow, charge full green). The serial status line has the bytes as `ldo5v=`, `chgcon=`, `chgread=`. Not yet measured on an FM-1: plug a charger in and see which bits move. |
 | Buttons, keys | 14 button cells and 27 key cells light while pressed. |
 | Encoders | 7 cells; a click flashes green (clockwise) or red, and moves a bar. |
 | LEDs | A walk over all 41 LEDs at power-on, then each key lights its own LED. |

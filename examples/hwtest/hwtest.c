@@ -179,6 +179,75 @@ static void draw_bar(uint32_t y, int32_t v, uint16_t col, uint32_t *shown)
         fm1_lcd_fill_rect(4u + w, y, 232u - w, 12, DIM);
 }
 
+/* ---- the supply: the chip's own power registers (P33), read twice a second ----
+ * fm1-base's plat_battery_charging takes these from JieLi's AC79 SDK (p33.h): P3_LDO5V_CON (0xA1) bit 5 LDO5V_DET, 5 V on
+ * the supply pin; P3_CHG_CON0 (0x1A) bit 0 CHARGE_EN, the chip's charger on; P3_CHG_READ (0x19) bit 0 the charge-full
+ * flag. Not yet measured on an FM-1, so all eight bits of each register are shown: the cells, a row a register (the first
+ * under the battery bar, bit 7 at the left), the bit fm1-base reads in colour; the serial line has the bytes. */
+static const uint8_t SUP_ADDR[3] = { 0xA1, 0x1A, 0x19 };
+static const uint8_t SUP_BIT[3] = { 5, 0, 0 };
+static const uint16_t SUP_COL[3] = { CYN, YEL, GRN };
+static uint8_t sup_val[3];
+static uint8_t sup_ref;                         /* P3_ANA_CON6 (0x06): VDC14 in bits 2:0, 3 under M-VAVE's bootloader: a read that works
+                                         * returns that, a dead bus reads 0 (p33err counts transfers that timed out) */
+#define SUP_NONE 0x100u                         /* nothing of the row drawn yet (the screen was cleared) */
+static uint32_t sup_shown[3] = { SUP_NONE, SUP_NONE, SUP_NONE };
+
+static void supply_poll(void)
+{
+    uint32_t i;
+    fm1_irq_off();                              /* the P33 bus is shared: nothing else on it meanwhile */
+    for (i = 0; i < 3u; i++)
+        sup_val[i] = fm1_p33_read(SUP_ADDR[i]);
+    sup_ref = fm1_p33_read(FM1_P3_ANA_CON6);
+    fm1_irq_on();
+}
+static void supply_draw(void)
+{
+    uint32_t r, b;
+    for (r = 0; r < 3u; r++) {
+        uint32_t d = sup_shown[r] == SUP_NONE ? 0xFFu : sup_shown[r] ^ sup_val[r];
+        if (!d)
+            continue;
+        for (b = 0; b < 8u; b++)
+            if (d & (1u << b))
+                fm1_lcd_fill_rect(4u + (7u - b) * 14u, 59u + r * 4u, 12, 3,
+                                  !((sup_val[r] >> b) & 1u) ? DIM : b == SUP_BIT[r] ? SUP_COL[r] : WHT);
+        sup_shown[r] = sup_val[r];
+    }
+}
+
+/* ---- the PMU's own ADC channels (JieLi AC79 SDK cpu/wl82/key/adc_api.c, adc_api.h): ADC channel 0xF reads what P3_ANA_CON4
+ * bits 3:1 select, bit 0 on: 1 VDC14, 2 SYSVDD (rails whose voltage the codes in P3_ANA_CON6 / 9 give: 1.25 V + 50 mV a
+ * step, 0.93 V + 30 mV a step), 5 VBAT / 4, 6 LDO5V / 4 (the datasheet has no such pin on the QFN48: expect ~0). The SDK
+ * waits after selecting a channel; the register is put back as it was. Read every two seconds, never while the key scan
+ * owns the converter. Compare VBAT with batt= (the PB1 divider): both are counts of the same converter. */
+#define PMU_ANA_CON4 0x04u
+static const uint8_t PMU_SEL[4] = { 1, 2, 5, 6 };
+static uint32_t pmu_adc[4];
+static void pmu_poll(void)
+{
+    uint32_t i;
+    uint8_t old;
+    if (fm1_an.con)
+        return;
+    fm1_irq_off();
+    old = fm1_p33_read(PMU_ANA_CON4);
+    fm1_irq_on();
+    for (i = 0; i < 4u; i++) {
+        int32_t v;
+        fm1_irq_off();
+        fm1_p33_write(PMU_ANA_CON4, (uint8_t)((old & ~0x0Fu) | ((uint32_t)PMU_SEL[i] << 1) | 1u));
+        fm1_irq_on();
+        fm1_delay_ms(2);
+        v = fm1_adc_read(0xFu);
+        pmu_adc[i] = v < 0 ? 0xFFFFu : (uint32_t)v;
+    }
+    fm1_irq_off();
+    fm1_p33_write(PMU_ANA_CON4, old);
+    fm1_irq_on();
+}
+
 /* ---- serial console ---- */
 static void put(char c)
 {
@@ -215,6 +284,9 @@ static void status(int32_t knob, int32_t batt)
 {
     uint32_t i;
     putd("ms=", ms); putd("knob=", (uint32_t)knob); putd("batt=", (uint32_t)batt);
+    puthex("ldo5v=", sup_val[0]); puthex("chgcon=", sup_val[1]); puthex("chgread=", sup_val[2]);
+    putd("p33err=", fm1_p33_timeouts); puthex("ana6=", sup_ref);
+    putd("vdc14=", pmu_adc[0]); putd("sysvdd=", pmu_adc[1]); putd("vbat4=", pmu_adc[2]); putd("ldo5v4=", pmu_adc[3]);
     puthex("btn=", fm1_in.buttons); puthex("keys=", fm1_in.notes);
     puts_("enc=");
     for (i = 0; i < FM1_NENC; i++) {
@@ -250,12 +322,82 @@ static void status(int32_t knob, int32_t batt)
     puts_("\r\n");
 }
 
+static void puthex2(uint32_t v)
+{
+    put("0123456789ABCDEF"[(v >> 4) & 15u]);
+    put("0123456789ABCDEF"[v & 15u]);
+    put(' ');
+}
+static uint8_t snap[256], snap_ok;               /* the registers as they were when a snapshot was taken ('n', or any button
+                                                 * pressed while USB is not configured: unplug, press, plug in, 'D') */
+static void p33_read_all(uint8_t *v)
+{
+    uint32_t a;
+    fm1_irq_off();
+    for (a = 0; a < 256u; a++)
+        v[a] = fm1_p33_read(a);
+    fm1_irq_on();
+}
+static void p33_snapshot(void)
+{
+    p33_read_all(snap);
+    snap_ok = 1;
+}
+static void p33_dump(void)                      /* every register of the chip's power block, read only: 16 a line, the line's
+                                                 * address in front. 'D': the registers that differ from the snapshot */
+{
+    uint32_t a, i;
+    uint8_t v[256];
+    p33_read_all(v);
+    for (a = 0; a < 256u; a += 16u) {
+        puthex2(a);
+        puts_(": ");
+        for (i = 0; i < 16u; i++)
+            puthex2(v[a + i]);
+        puts_("\r\n");
+    }
+    putd("p33err=", fm1_p33_timeouts);
+    puts_("\r\n");
+}
+static void p33_diff(void)
+{
+    uint32_t a, n = 0;
+    uint8_t v[256];
+    if (!snap_ok) {
+        puts_("no snapshot: 'n', or press a button with USB unplugged\r\n");
+        return;
+    }
+    p33_read_all(v);
+    for (a = 0; a < 256u; a++)
+        if (v[a] != snap[a]) {
+            puthex2(a);
+            puts_(": ");
+            puthex2(snap[a]);
+            puts_("-> ");
+            puthex2(v[a]);
+            puts_("\r\n");
+            n++;
+        }
+    putd("differ=", n);
+    puts_("\r\n");
+}
+
 static void command(char c, int32_t knob, int32_t batt)
 {
     switch (c) {
+    case 'd':
+        p33_dump();
+        break;
+    case 'n':
+        p33_snapshot();
+        puts_("snapshot taken\r\n");
+        break;
+    case 'D':
+        p33_diff();
+        break;
     case 'h':
-        puts_(HWTEST_EXPERIMENTAL ? "h help, p print, c last crash, w LED walk, a key readings, u UBOOT, r reboot, k start CPU1, x crash on purpose\r\n"
-                                  : "h help, p print, c last crash, w LED walk, a key readings, u UBOOT, r reboot\r\n");
+        puts_(HWTEST_EXPERIMENTAL ? "h help, p print, d dump the power registers, n snapshot them, D what differs from it, c last crash, w LED walk, a key readings, u UBOOT, r reboot, k start CPU1, x crash on purpose\r\n"
+                                  : "h help, p print, d dump the power registers, n snapshot them, D what differs from it, c last crash, w LED walk, a key readings, u UBOOT, r reboot\r\n");
         break;
     case 'p':
         status(knob, batt);
@@ -319,7 +461,7 @@ static void command(char c, int32_t knob, int32_t batt)
 
 static void app_main(void)
 {
-    uint32_t i, last_status = 0, last_bar = 0, shown_btn = ~0u, shown_keys = ~0u, shown_enc = 0;
+    uint32_t i, last_status = 0, last_bar = 0, last_sup = 0, last_pmu = 0, shown_btn = ~0u, shown_keys = ~0u, shown_enc = 0;
     int32_t knob = 0, batt = 0;
     uint32_t knob_w = ~0u, batt_w = ~0u;            /* the bars' widths on the screen (~0: not drawn yet) */
     {
@@ -352,6 +494,7 @@ static void app_main(void)
             if (flash_ok)
                 ota_session();
             draw_static();
+            sup_shown[0] = sup_shown[1] = sup_shown[2] = SUP_NONE;
         }
         if (!boots_ok && now > 2000u) {         /* it runs: the next boot is not a loop */
             boots_ok = 1;
@@ -369,6 +512,22 @@ static void app_main(void)
             draw_bar(28, knob, WHT, &knob_w);
             draw_bar(46, batt, GRN, &batt_w);
         }
+        if (now - last_sup >= 500u) {
+            last_sup = now;
+            supply_poll();
+        }
+        if (now - last_pmu >= 2000u) {
+            last_pmu = now;
+            pmu_poll();
+        }
+        supply_draw();
+        {
+            static uint32_t prev_btn;
+            if ((fm1_in.buttons & ~prev_btn) && !usb.config)   /* unplugged: a button takes the snapshot */
+                p33_snapshot();
+            prev_btn = fm1_in.buttons;
+        }
+        fm1_lcd_fill_rect(216, 232, 12, 8, snap_ok ? CYN : DIM);   /* a snapshot is held */
         for (i = 0; i < FM1_NENC; i++) {
             int32_t s = fm1_enc_take(i);
             if (s) {
