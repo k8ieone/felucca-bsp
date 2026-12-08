@@ -12,8 +12,10 @@
  *              19  P3_CHG_READ   bit 0 (green) the charge-full flag
  *              06  P3_ANA_CON6   a register that always reads, the low 3 bits 011 under M-VAVE's bootloader: a row of
  *                                zeros here means the reads fail, not that nothing changed
- *            BATT the battery's ADC reading (PB1's divider, counts of 1023, a 16-reading average) and a bar
- *            USB  red: not configured, blinking green: a computer has configured the device
+ *            BATT the battery's ADC reading (PB1's divider, counts of 1023, a 16-reading average), the volts it
+ *                 estimates (cyan, 6.61 mV a count) and a bar
+ *            USB  red: not configured, blinking green: a computer has configured the device; beside it the charge in
+ *                 per cent (yellow) from a lithium-polymer cell's curve at rest
  *            bottom left, small: the flash chip's JEDEC id (856014 older units, B36014 newer)
  *   serial   CDC at 115200 8N1 (the rate is ignored): a status line every 250 ms, and h help, p print now, d dump all 256
  *            P33 registers, c last crash, u UBOOT, r reboot
@@ -141,6 +143,9 @@ static const uint8_t FONT[][7] = {
     { 0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E },   /* S */
     { 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 },   /* T */
     { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E },   /* U */
+    { 0, 0, 0, 0, 0, 0x0C, 0x0C },                   /* . */
+    { 0x11, 0x11, 0x11, 0x11, 0x0A, 0x0A, 0x04 },    /* V */
+    { 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03 },    /* % */
     { 0, 0, 0, 0, 0, 0, 0 },                         /* blank */
 };
 static uint32_t glyph(char c)
@@ -156,8 +161,11 @@ static uint32_t glyph(char c)
     case 'S': return 19;
     case 'T': return 20;
     case 'U': return 21;
+    case '.': return 22;
+    case 'V': return 23;
+    case '%': return 24;
     }
-    return 22;
+    return 25;
 }
 static void text(uint32_t x, uint32_t y, uint32_t sc, const char *s, uint16_t col)
 {
@@ -218,7 +226,25 @@ static void regs_poll(void)
 #define BAR_Y 182u
 #define USB_Y 198u
 #define NONE 0x1000u                            /* nothing drawn yet (the screen was cleared) */
-static uint32_t reg_shown[4], batt_shown, bar_shown, usb_shown;
+static uint32_t reg_shown[4], batt_shown, bar_shown, usb_shown, mv_shown, pct_shown;
+
+/* the cell's volts and charge from the counts: 6.61 mV a count (a meter on one unit: 3.649 V at 552 counts, 3.726 V at 563,
+ * both with the divider near 1:2 on a 3.3 V reference), and a single lithium-polymer cell's curve at rest (the same as
+ * fm1-base's device/batt_volts.h). An estimate: the scale is from one unit. */
+#define UV_PER_COUNT 6610u
+static uint32_t cell_mv(uint32_t counts) { return (counts * UV_PER_COUNT + 500u) / 1000u; }
+static uint32_t cell_pct(uint32_t mv)
+{
+    static const uint16_t CURVE[10][2] = { { 3000, 0 }, { 3300, 3 }, { 3500, 10 }, { 3600, 20 }, { 3700, 35 },
+                                           { 3800, 50 }, { 3900, 65 }, { 4000, 80 }, { 4100, 90 }, { 4200, 100 } };
+    uint32_t i;
+    if (mv <= CURVE[0][0])
+        return 0;
+    for (i = 1; i < 10u; i++)
+        if (mv < CURVE[i][0])
+            return CURVE[i - 1][1] + (mv - CURVE[i - 1][0]) * (CURVE[i][1] - CURVE[i - 1][1]) / (CURVE[i][0] - CURVE[i - 1][0]);
+    return 100;
+}
 
 static void draw_static(void)
 {
@@ -233,7 +259,7 @@ static void draw_static(void)
     text(4, USB_Y, 3, "USB", WHT);
     hex_str(b, jedec, 6);
     text(4, 226, 2, b, GRY);
-    batt_shown = bar_shown = usb_shown = NONE;
+    batt_shown = bar_shown = usb_shown = mv_shown = pct_shown = NONE;
 }
 static void draw_reg(uint32_t r)
 {
@@ -258,9 +284,26 @@ static void draw_batt(uint32_t v)               /* the average, counts of 1023: 
     char s[6];
     if (v != batt_shown) {
         batt_shown = v;
-        fm1_lcd_fill_rect(92, BAT_Y, 140, 21, BLK);
+        fm1_lcd_fill_rect(92, BAT_Y, 56, 21, BLK);
         dec_str(s, v);
         text(92, BAT_Y, 3, s, GRN);
+    }
+    if (v && cell_mv(v) != mv_shown) {            /* the estimated volts, 3.726V, beside the counts */
+        uint32_t mv = cell_mv(v), p = cell_pct(mv);
+        char t[8];
+        mv_shown = mv;
+        fm1_lcd_fill_rect(150, BAT_Y + 7u, 86, 14, BLK);
+        t[0] = (char)('0' + mv / 1000u); t[1] = '.'; t[2] = (char)('0' + mv / 100u % 10u);
+        t[3] = (char)('0' + mv / 10u % 10u); t[4] = (char)('0' + mv % 10u); t[5] = 'V'; t[6] = 0;
+        text(150, BAT_Y + 7u, 2, t, CYN);
+        if (p != pct_shown) {
+            pct_shown = p;
+            fm1_lcd_fill_rect(92, USB_Y, 100, 21, BLK);
+            dec_str(t, p);
+            t[p > 99u ? 3 : p > 9u ? 2 : 1] = '%';
+            t[p > 99u ? 4 : p > 9u ? 3 : 2] = 0;
+            text(92, USB_Y, 3, t, YEL);
+        }
     }
     if (w != bar_shown) {                       /* each part once (lit, then the rest dim): no flash on a redraw */
         bar_shown = w;
@@ -320,6 +363,8 @@ static void status(void)
     puts_("chargeprobe ");
     putd("ms=", ms);
     putd("batt=", batt_avg);
+    putd("mv=", batt_avg ? cell_mv(batt_avg) : 0);
+    putd("pct=", batt_avg ? cell_pct(cell_mv(batt_avg)) : 0);
     puthex("ldo5v=", reg_val[0]); puthex("chgcon=", reg_val[1]); puthex("chgread=", reg_val[2]); puthex("ana6=", reg_val[3]);
     putd("p33err=", fm1_p33_timeouts);
     putd("usb_cfg=", usb.config);

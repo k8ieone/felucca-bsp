@@ -13,8 +13,10 @@ A1  [ ][ ][ ][ ][ ][ ][ ][ ]  00     P3_LDO5V_CON, bit 5 (cyan): 5 V on the chip
 1A  [ ][ ][ ][ ][ ][ ][ ][ ]  00     P3_CHG_CON0, bit 0 (yellow): the chip's charger is on
 19  [ ][ ][ ][ ][ ][ ][ ][ ]  00     P3_CHG_READ, bit 0 (green): the charge-full flag
 06  [ ][ ][ ][ ][█][ ][█][█]  0B     P3_ANA_CON6: always reads, ends in 011 under M-VAVE's bootloader
-BATT 564  ████████░░░░░░░░           the battery's ADC reading (counts of 1023), 16-reading average
-USB                          [■]     red: not configured; blinking green: a computer configured the device
+BATT 564 3.726V  ████░░░░░░░░           the battery's ADC reading (counts of 1023, a 16-reading average) and the volts
+                                     it estimates (6.61 mV a count, from one unit with a meter)
+USB 37%                      [■]     the charge from a LiPo cell's curve at rest; red: not configured, blinking green:
+                                     a computer configured the device
 856014                               the flash chip (856014 older units, B36014 newer)
 ```
 
@@ -30,11 +32,14 @@ dark, the reads failed. Everything runs from the screen; no computer is needed.
    A charger or a power-only cable shows no USB blink; that is fine, the registers are what matters.
 4. Send the two sets of values, with the unit's flash chip and where you got it (the logo on the front means a newer unit).
 
+If you have a multimeter, the volts on the screen can be checked against the battery plug (black on −, red on +).
+Please send the pair: the meter's reading and `BATT`, with the USB state. The estimate is only as good as that scale.
+
 Rows that change when USB power comes and goes would be the news. If every row is identical both ways, that says the
 chip cannot see it.
 
 The serial port (CDC, 115200 8N1) has a status line every 250 ms with the same values as hex (`ldo5v=`, `chgcon=`,
-`chgread=`, `ana6=`, `batt=`, `jedec=`); `d` dumps all 256 registers of the power block, `p` prints now, `c` the last
+`chgread=`, `ana6=`, `batt=`, `mv=`, `pct=`, `jedec=`); `d` dumps all 256 registers of the power block, `p` prints now, `c` the last
 crash, `u` UBOOT, `r` reboot.
 
 ## Safety
