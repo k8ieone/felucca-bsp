@@ -63,6 +63,15 @@
  * it takes their place while usb_ncm_on (usb_ncm_switch re-enumerates; FELUCCA_NCM_DEFAULT at boot): the console is
  * not presented, nor the audio output function (FELUCCA_UAC_SPLIT: its interfaces become the adapter's; MIDI and the
  * audio input stay). A build with neither presents it always. Off (the default), nothing changes.
+ * FELUCCA_HID_BATTERY=1 adds a HID interface that reports the battery's charge, for the computer's own battery readout
+ * (Linux's power_supply): one Feature report, ID 1, Generic Device Controls "Battery Strength",
+ * 0..100 per cent. The firmware sets it with usb_hid_battery(pct) (-1: not known; the computer's read is then stalled). All
+ * computer reads the report over EP0 (GET_REPORT), as it polls a battery; there is no Input report to push. A HID interface
+ * needs an interrupt IN endpoint, though (Linux's usbhid refuses one without: "couldn't find an input interrupt endpoint"),
+ * so it has one that never sends, NAKing: EP2 IN when the console is not presented (the console and the network adapter
+ * are what use it), EP4 IN with the console and no audio (audio's capture uses it). With the console and FELUCCA_UAC every
+ * IN endpoint is in use: an #error. Last in the configuration; not with FELUCCA_NCM or in disk mode or the loader.
+ * Off (the default), nothing changes (the descriptors, byte for byte).
  * FELUCCA_MIDI_RT=1 adds usb_midi_rt: MIDI clock ticks and transport sent to the host at once, from the firmware's own
  * fast tick (usb_midi_rt_kick, below). Off by default: the ring and the kick in usb_poll are not built.
  * FELUCCA_MIDI_IN_RAW, a function of the firmware's (void f(uint32_t pkt)), is given every EP1 OUT event packet as
@@ -98,8 +107,21 @@
 #undef FELUCCA_NCM
 #define FELUCCA_NCM 0
 #endif
+#ifndef FELUCCA_HID_BATTERY
+#define FELUCCA_HID_BATTERY 0
+#endif
+#ifdef FELUCCA_LOADER
+#undef FELUCCA_HID_BATTERY
+#define FELUCCA_HID_BATTERY 0
+#endif
+#if FELUCCA_HID_BATTERY && FELUCCA_NCM
+#error "FELUCCA_HID_BATTERY: not with FELUCCA_NCM (its descriptors have no place for it yet)"
+#endif
 #ifndef FELUCCA_UAC
 #define FELUCCA_UAC 0
+#endif
+#if FELUCCA_HID_BATTERY && FELUCCA_CDC && FELUCCA_UAC
+#error "FELUCCA_HID_BATTERY: with the console and the audio input every IN endpoint is in use (it needs an interrupt IN one)"
 #endif
 #ifndef FELUCCA_UAC_48K
 #define FELUCCA_UAC_48K 1
@@ -1098,6 +1120,42 @@ _Static_assert(UA_STR_CH + FELUCCA_UAC_CH <= USB_STR_SERIAL, "the channel names'
                  9 * FELUCCA_UAC_OUT_FEEDBACK + (43 + 9 * FELUCCA_UAC_OUT_FEEDBACK) * FELUCCA_UAC_OUT_24 - (FELUCCA_UAC_MIDI_LAST == 2))
 #endif
 #define AUD_FN_NIF (AUD_NIF - (FELUCCA_UAC_MIDI_LAST == 2))   /* the audio function's (its IAD): AC + its collection */
+#if FELUCCA_HID_BATTERY
+/* the battery: a HID interface with an interrupt IN endpoint that never sends (the computer's HID driver wants one; the
+ * charge is read over EP0), its class descriptor, and its report descriptor. Report ID 1: one Feature item, Generic Device
+ * Controls (0x06) Battery Strength (0x20), 8 bits, 0..100, in a Consumer Control (0x0C, 1) application collection: Linux's
+ * hid-input sets up a battery only for a device with an input application (IS_INPUT_APPLICATION: Generic Desktop, digitizer,
+ * system, consumer control). Before Linux 7.1 it also drops the battery again when no input device came of the descriptor
+ * (hidinput_connect: "No inputs registered", then hidinput_disconnect), so there is an Input report too, ID 2: one button
+ * (Button 1, a plain BTN_MISC) and its 7 bits of padding, which the device never sends */
+#define HID_LEN 25
+#define HID_NIF 1
+#define HID_RD_LEN 45
+#define D_HID(h, ep)                                                                                 \
+    9, 4, (h), 0, 1, 3, 0, 0, 0,                           /* HID, no boot protocol, one endpoint */    \
+    9, 0x21, 0x11, 0x01, 0, 1, 0x22, HID_RD_LEN, 0,        /* HID 1.11, one report descriptor */        \
+    7, 5, 0x80 | (ep), 3, 8, 0, 255,                       /* interrupt IN, every 255 ms (never sends) */
+static const uint8_t HID_CLASS_DESC[HID_LEN] = {D_HID(0, 2)};      /* (the interface's and the HID's: only the HID's is sent, by 0x2100) */
+static const uint8_t HID_REPORT_DESC[HID_RD_LEN] = {
+    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01,                    /* Consumer Control, application collection */
+    0x85, 0x01,                                            /* report ID 1 */
+    0x05, 0x06, 0x09, 0x20,                                /* Battery Strength */
+    0x15, 0x00, 0x25, 0x64, 0x75, 0x08, 0x95, 0x01,        /* 0..100, 8 bits, one */
+    0xB1, 0xA2,                                            /* Feature (data, variable, absolute, volatile) */
+    0x85, 0x02,                                            /* report ID 2: an Input never sent, for Linux before 7.1 */
+    0x05, 0x09, 0x09, 0x01,                                /* Button 1 */
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01,        /* 0..1, 1 bit, one */
+    0x81, 0x02,                                            /* Input (data, variable, absolute) */
+    0x75, 0x01, 0x95, 0x07, 0x81, 0x03,                    /* 7 bits of padding (constant) */
+    0xC0};
+static volatile uint8_t hid_batt = 0xFFu;                  /* the charge, 0..100; 0xFF not known */
+static volatile uint32_t hid_reads;                        /* the computer's reads of it (GET_REPORT answered) */
+static void usb_hid_battery(int pct) { hid_batt = pct >= 0 && pct <= 100 ? (uint8_t)pct : 0xFFu; }
+#else
+#define HID_LEN 0
+#define HID_NIF 0
+#define D_HID(h, ep)
+#endif
 #define D_CDC(c)                                                                                     \
     D_IAD((c), 2, 2, 2, 1),                                /* IAD: CDC ACM */                           \
     9, 4, (c), 0, 1, 2, 2, 1, 0,                           /* communication */                          \
@@ -1114,7 +1172,7 @@ _Static_assert(UA_STR_CH + FELUCCA_UAC_CH <= USB_STR_SERIAL, "the channel names'
                      0x80 * (FELUCCA_UAC_MIDI_LAST == 1) + 0x04 * FELUCCA_UAC_OUT_FEEDBACK + 0x02 * FELUCCA_UAC_SPLIT + \
                      ((cdc) ? 0x01 + 2 * FELUCCA_USB_LAYOUT : 0))
 #define BCD_HI (0x03 + (FELUCCA_UAC_MIDI_LAST == 2) + 2 * FELUCCA_UAC_IAD + 0x08 * FELUCCA_UAC_OUT_24 + 0x10 * UA_CAPCODE + \
-                0x40 * FELUCCA_UAC_HOST_CLOCK + 0x80 * FELUCCA_UAC_24)
+                0x40 * FELUCCA_UAC_HOST_CLOCK + 0x80 * FELUCCA_UAC_24 + 0x20 * FELUCCA_HID_BATTERY)
 #define D_DEV(bcdusb, cls, sub, proto, cdc)                                                          \
     18, 1, (bcdusb) & 0xFF, (bcdusb) >> 8, (cls), (sub), (proto), 64, 0x09, 0x12, FELUCCA_USB_PID & 0xFF, \
     FELUCCA_USB_PID >> 8, BCD_LO(cdc), BCD_HI, 1, 2, USB_STR_SERIAL, 1
@@ -1123,21 +1181,21 @@ _Static_assert(UA_STR_CH + FELUCCA_UAC_CH <= USB_STR_SERIAL, "the channel names'
  * FELUCCA_UAC_IAD=1: an IAD over the audio function (audio control + its collection), so the device is misc / IAD
  * (EF 02 01, USB 2.00); with the console the IADs are there anyway. */
 #if FELUCCA_UAC_IAD
-#define CFG_LEN_PLAIN (9 + 8 + AUD_LEN)
+#define CFG_LEN_PLAIN (9 + 8 + AUD_LEN + HID_LEN)
 static const uint8_t DEV_DESC_PLAIN[18] = {D_DEV(0x0200, 0xEF, 0x02, 0x01, 0)};
-static const uint8_t CFG_DESC_PLAIN[] = {D_CFG(CFG_LEN_PLAIN, AUD_NIF), D_IAD(0, AUD_FN_NIF, 1, 1, 0), D_AUDIO(0)};
+static const uint8_t CFG_DESC_PLAIN[] = {D_CFG(CFG_LEN_PLAIN, AUD_NIF + HID_NIF), D_IAD(0, AUD_FN_NIF, 1, 1, 0), D_AUDIO(0) D_HID(AUD_NIF, 2)};
 #else
-#define CFG_LEN_PLAIN (9 + AUD_LEN)
+#define CFG_LEN_PLAIN (9 + AUD_LEN + HID_LEN)
 #if FELUCCA_UAC_SPLIT
 static const uint8_t DEV_DESC_PLAIN[18] = {D_DEV(0x0200, 0xEF, 0x02, 0x01, 0)};   /* misc / IAD: its functions */
 #else
 static const uint8_t DEV_DESC_PLAIN[18] = {D_DEV(0x0110, 0, 0, 0, 0)};
 #endif
-static const uint8_t CFG_DESC_PLAIN[] = {D_CFG(CFG_LEN_PLAIN, AUD_NIF), D_AUDIO(0)};
+static const uint8_t CFG_DESC_PLAIN[] = {D_CFG(CFG_LEN_PLAIN, AUD_NIF + HID_NIF), D_AUDIO(0) D_HID(AUD_NIF, 2)};
 #endif
 typedef char cfg_plain_len_ok[sizeof CFG_DESC_PLAIN == CFG_LEN_PLAIN ? 1 : -1];
 #if FELUCCA_CDC
-#define CFG_LEN (9 + 8 + AUD_LEN + CDC_LEN)
+#define CFG_LEN (9 + 8 + AUD_LEN + CDC_LEN + HID_LEN)
 #define USB_NIF (AUD_NIF + 2)
 #if FELUCCA_USB_LAYOUT == 1
 #define AUD_IF_CDC 2u                                      /* the audio function's first interface */
@@ -1154,7 +1212,7 @@ static const uint8_t DEV_DESC[18] = {D_DEV(0x0200, 0x00, 0x00, 0x00, 1)};
 static const uint8_t DEV_DESC[18] = {D_DEV(0x0200, 0xEF, 0x02, 0x01, 1)};   /* misc / IAD */
 #endif
 static const uint8_t CFG_DESC[] = {
-    D_CFG(CFG_LEN, USB_NIF),
+    D_CFG(CFG_LEN, USB_NIF + HID_NIF),
 #if FELUCCA_USB_LAYOUT == 1
     D_CDC(CDC_IF_CDC)
 #endif
@@ -1163,15 +1221,20 @@ static const uint8_t CFG_DESC[] = {
 #if FELUCCA_USB_LAYOUT != 1
     D_CDC(CDC_IF_CDC)
 #endif
+    D_HID(USB_NIF, 4)
 };
 typedef char cfg_len_ok[sizeof CFG_DESC == CFG_LEN ? 1 : -1];
 static uint8_t usb_cdc_on = FELUCCA_CDC_DEFAULT != 0;      /* the console is presented (read by the TIMER5 ISR) */
 #define USB_CDC_ON usb_cdc_on
+#define HID_IF (usb_cdc_on ? USB_NIF : AUD_NIF)             /* the battery interface: after all of them */
+#define HID_EP (usb_cdc_on ? 4u : 2u)                       /* its endpoint: EP4 IN beside the console (no audio), else EP2 IN */
 #define AUD_IF (usb_cdc_on ? AUD_IF_CDC : 0u)
 #else
 #define DEV_DESC DEV_DESC_PLAIN
 #define CFG_DESC CFG_DESC_PLAIN
 #define USB_CDC_ON 0
+#define HID_IF AUD_NIF
+#define HID_EP 2u
 #define AUD_IF 0u
 #endif
 #if FELUCCA_UAC_SPLIT
@@ -1651,6 +1714,21 @@ static void ncm_alt(uint32_t alt)                       /* SET_INTERFACE on the 
 }
 #endif
 
+#if FELUCCA_HID_BATTERY
+static uint32_t hid_ep_buf[2] __attribute__((aligned(4)));
+static void hid_ep_config(void)                         /* the interrupt IN endpoint: enabled, nothing queued, so every poll is NAKed */
+{
+    if (HID_EP == 4u)
+        fm1_usb_ep4_txbuf(hid_ep_buf);
+    else
+        fm1_usb_ep_txbuf(HID_EP, hid_ep_buf);
+    sie_wr(S_INDEX, HID_EP);
+    sie_wr(S_TXMAXP, 0xFF);
+    sie_wr(S_TXCSR1, 0x48);
+    sie_wr(S_TXCSR2, 0);
+    fm1_usb_ep_enable(1u << HID_EP);
+}
+#endif
 static void ep1_config(void)
 {
     fm1_usb_ep_txbuf(1, ep1tx);
@@ -1713,6 +1791,9 @@ no_cdc:;
 #if FELUCCA_NCM
     if (usb_ncm_on)
         ncm_config();
+#endif
+#if FELUCCA_HID_BATTERY
+    hid_ep_config();
 #endif
 }
 
@@ -1939,6 +2020,10 @@ static void ep0_service(void)
         return;
     case 0x0201: {                                      /* CLEAR_FEATURE(ENDPOINT_HALT): data toggle reset */
         uint32_t ep = s[4] & 0x0Fu, last = (USB_CDC_ON || USB_MSC_ON || USB_NCM_ON) ? 3u : 1u;
+#if FELUCCA_HID_BATTERY
+        if (!USB_MSC_ON && last < HID_EP)
+            last = HID_EP;                              /* (its endpoint: EP2, EP4 beside the console) */
+#endif
 #if FELUCCA_UAC
         if (wvalue == 0 && (s[4] == 0x84u || (FELUCCA_UAC_OUT && s[4] == 0x04u) ||
                             (FELUCCA_UAC_OUT_FEEDBACK && !USB_NCM_ON && s[4] == 0x83u)))
@@ -1955,6 +2040,38 @@ static void ep0_service(void)
         }
         goto ack;
     }
+#if FELUCCA_HID_BATTERY
+    case 0x8106:                                        /* GET_DESCRIPTOR, interface: the HID's report and class descriptors */
+        if (s[4] != HID_IF || s[5] || USB_MSC_ON)
+            goto stall;
+        if (wvalue == 0x2200u) {
+            if (!wlength)
+                goto ack;
+            e0_send(HID_REPORT_DESC, HID_RD_LEN, wlength);
+            return;
+        }
+        if (wvalue == 0x2100u) {
+            if (!wlength)
+                goto ack;
+            e0_send(HID_CLASS_DESC + 9, 9, wlength);
+            return;
+        }
+        goto stall;
+    case 0xA101: {                                      /* GET_REPORT: the battery, a Feature report with ID 1 */
+        static uint8_t rep[2];
+        if (s[4] != HID_IF || s[5] || USB_MSC_ON || wvalue != 0x0301u || hid_batt == 0xFFu)
+            goto stall;
+        rep[0] = 1;
+        rep[1] = hid_batt;
+        hid_reads++;
+        e0_send(rep, 2, wlength);
+        return;
+    }
+    case 0x210A:                                        /* SET_IDLE: nothing is sent unasked, so any rate is kept */
+        if (s[4] != HID_IF || s[5] || USB_MSC_ON)
+            goto stall;
+        goto ack;
+#endif
 #if FELUCCA_MSC
     case 0xA1FE:                                        /* GET_MAX_LUN: one disk, LUN 0 */
         if (!usb_msc_on)

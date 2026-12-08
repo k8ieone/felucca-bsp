@@ -112,3 +112,26 @@ for flags in "-DTEST_FB=1" "-DTEST_CDC=1" "-DTEST_NONE=1"; do
         -Wno-missing-field-initializers -D_GNU_SOURCE $SANITIZE -Ichip $flags tests/ncm_test.c -o "$USB_TEST_DIR/ncm"
     "$USB_TEST_DIR/ncm"
 done
+# FELUCCA_HID_BATTERY with the console and the audio input says so (#error): no IN endpoint is left for its interrupt one
+if "${CC:-cc}" -std=c11 -O1 -Wno-unused-function -Ichip -DTEST_CDC=1 -DTEST_UAC=1 -DTEST_NOSPLIT=1 -c tests/hid_test.c -o "$USB_TEST_DIR/never.o" 2> "$USB_TEST_DIR/err"; then
+    echo "hid_test console + audio: built, an #error was wanted"
+    exit 1
+fi
+grep -q "error: .*FELUCCA_HID_BATTERY: with the console and the audio input" "$USB_TEST_DIR/err" || { echo "hid_test console + audio: failed, but not with the #error:"; cat "$USB_TEST_DIR/err"; exit 1; }
+echo "hid_test console + audio: #error: OK"
+# FELUCCA_HID_BATTERY with the network adapter says so (#error), as the adapter's descriptors have no place for it yet
+if "${CC:-cc}" -std=c11 -O1 -Wno-unused-function -Ichip -DFELUCCA_NCM=1 -c tests/hid_test.c -o "$USB_TEST_DIR/never.o" 2> "$USB_TEST_DIR/err"; then
+    echo "hid_test -DFELUCCA_NCM=1: built, an #error was wanted"
+    exit 1
+fi
+grep -q "error: .*FELUCCA_HID_BATTERY: not with FELUCCA_NCM" "$USB_TEST_DIR/err" || { echo "hid_test -DFELUCCA_NCM=1: failed, but not with the #error:"; cat "$USB_TEST_DIR/err"; exit 1; }
+echo "hid_test -DFELUCCA_NCM=1: #error: OK"
+# The battery's HID interface (FELUCCA_HID_BATTERY, tests/hid_test.c): beside MIDI alone, the console (before or after the
+# audio; presented and not), and the audio (split, and in one function); its descriptors and its EP0 requests
+for flags in "" "-DTEST_CDC=1" "-DTEST_CDC=1 -DFELUCCA_USB_LAYOUT=1" "-DTEST_UAC=1" "-DTEST_UAC=1 -DTEST_NOSPLIT=1"; do
+    # Word splitting is intentional for the fixed compiler options above.
+    "${CC:-cc}" -std=c11 -O1 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable \
+        -Wno-missing-field-initializers -D_GNU_SOURCE $SANITIZE -Ichip $flags tests/hid_test.c -o "$USB_TEST_DIR/hid"
+    echo "hid_test $flags"
+    "$USB_TEST_DIR/hid"
+done
