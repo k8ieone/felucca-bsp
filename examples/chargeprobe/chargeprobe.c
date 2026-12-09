@@ -230,14 +230,14 @@ static uint32_t reg_shown[4], batt_shown, bar_shown, usb_shown, mv_shown, pct_sh
 
 /* the cell's volts and charge from the counts: 6.61 mV a count (a meter on one unit: 3.649 V at 552 counts, 3.726 V at 563,
  * both with the divider near 1:2 on a 3.3 V reference), and a single lithium-polymer cell's curve at rest (the same as
- * fm1-base's device/batt_volts.h). An estimate: the scale is from one unit, and full is put at 4.18 V (the cell is ASSUMED to be
- * at 4.18-4.19 V where the charger stops, 631 counts charging and 629 unplugged: not measured above 3.997 V). */
+ * fm1-base's device/batt_volts.h). An estimate: the scale is from one unit, and 100 % starts at 4.15 V (628 counts), where this unit's
+ * charger leaves the cell (631 counts charging, 629 unplugged; the cell's own voltage there is not measured above 3.997 V). */
 #define UV_PER_COUNT 6610u
 static uint32_t cell_mv(uint32_t counts) { return (counts * UV_PER_COUNT + 500u) / 1000u; }
 static uint32_t cell_pct(uint32_t mv)
 {
     static const uint16_t CURVE[10][2] = { { 3000, 0 }, { 3300, 3 }, { 3500, 10 }, { 3600, 20 }, { 3700, 35 },
-                                           { 3800, 50 }, { 3900, 65 }, { 4000, 80 }, { 4100, 90 }, { 4180, 100 } };
+                                           { 3800, 50 }, { 3900, 65 }, { 4000, 80 }, { 4100, 90 }, { 4150, 100 } };
     uint32_t i;
     if (mv <= CURVE[0][0])
         return 0;
