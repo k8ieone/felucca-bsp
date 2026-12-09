@@ -10,10 +10,10 @@ unless it says otherwise; "unverified" means exactly that.
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | PR sent |
 | fm1-base | `battery-filter-deadzone` | 2fef3b7 | the slow average's `/ 16` dead zone (`device/batt_filter.h`) | PR sent |
 | fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR sent; wants more unit samples |
-| fm1-base | `battery-volts` | b5149db | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
+| fm1-base | `battery-volts` | 1bccfcb | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
 | felucca-bsp | `hid-battery` | 548f647 | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready, based on upstream 1469240: rebase first |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
-| felucca-bsp | `chargeprobe` | 5822dc2 | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
+| felucca-bsp | `chargeprobe` | afe8441 | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
 | felucca-bsp | `hwtest-power-tools` | bac840c | hwtest readouts, serial dump/diff, PMU ADC channels | local tool |
 | JIANT | `battery-v10` | f053d8f9 | the filter fix and an ABOUT > BATTERY block for V10.9.00 beta | not upstream |
 
@@ -47,14 +47,17 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
 - **Full charge (2026-12-09, ADC only, no meter yet):** charging with the unit on it climbs to **631 counts and stays**
   (4.171 V by the scale above); the charger LED stays red and goes green only with the unit switched off (the unit's own load
   keeps the charger from seeing its end-of-charge current). Unplugged, the cell is at **629** (4.158 V). On the curve that is 97 %
-  charging and **95 % at rest** for a full cell. **Decision (assumption, 2026-12-09): the cell is taken to be at 4.18-4.19 V where the
-  charger stops** (an inexpensive charging IC stops short of 4.2 V; the charge current there is about what the FM-1 itself draws, so
-  the charger never sees its end-of-charge current and the LED goes green only with the unit off), and the curve's 100 % point is
-  4.18 V (`BATT_CURVE`'s last entry in `batt_volts.h`; also `chargeprobe`): a full cell then reads 98 % charging, 97 % at rest. The
-  scale (6610) is NOT changed: it is fitted to the meter up to 3.997 V, and an unmeasured value should not move it. To settle it:
-  a meter on the battery plug with the unit switched off after charging (expected 4.18-4.19 V); if it reads differently, correct
-  that one table entry, and the scale only if the meter at 631 counts disagrees with 4.171 V. The charger offset here is only about 2 counts (13 mV), against 8 counts (48 mV) at 4.0 V and
-  0.3 A: consistent with it following the charge current (it tapers at full), not proven.
+  charging and **95 % at rest** for a full cell. **Decision (2026-12-09): 100 % is anchored to what the charger leaves, not to
+  an assumed voltage**: the curve's 100 % point is 4.15 V (628 counts, one under the rested cell so a count of noise does not show
+  99), so 629 at rest and 631 charging both read 100 %, 627 reads 98 % (`BATT_CURVE`'s last entry in `batt_volts.h`, and in
+  `chargeprobe`). `plat_battery_mv` is still the scale's estimate (4.171 V / 4.158 V there). The scale (6610) is not changed: it is
+  fitted to the meter up to 3.997 V. Hypothesis, not measured: the cell is at 4.18-4.19 V where the charger stops (an inexpensive
+  charging IC stops short of 4.2 V), and the charge current there is about what the FM-1 itself draws, so the charger never sees its
+  end-of-charge current and the LED goes green only with the unit off. To settle it: a meter on the battery plug with the unit
+  switched off after charging. If the cell reads 4.18-4.19 V the scale is about 0.3 % low at the top (6.63 mV a count); change the
+  scale only if a meter reading at 631 counts disagrees with 4.171 V, and the curve's last point for another charger or unit.
+  The charger offset here is only about 2 counts (13 mV), against 8 counts (48 mV) at 4.0 V and 0.3 A: consistent with it
+  following the charge current (it tapers at full), not proven.
 - The PMU channels (`vbat4` and friends) have a different scale and do not fit this line; ignore them.
 - Not measured: under load (JIANT's NOW reading is noisy and sags; compare it with the probe on the same battery state),
   a second unit, a newer unit (flash 0xB36014), the charger LED's colour while measuring, below 3.65 V.
