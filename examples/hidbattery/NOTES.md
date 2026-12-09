@@ -44,6 +44,13 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
   3.997 V charging then 3.949 V once unplugged (4.0 V), at about 0.3 A. About 7 points of percentage near the top
   (71-72 % at rest where the charging reading said 79 %). The percentage assumes the cell at rest. The offset presumably depends on
   the charge current: not measured near full. Nothing is subtracted in the firmware (the chip cannot see the charger).
+- **Full charge (2026-12-09, ADC only, no meter yet):** charging with the unit on it climbs to **631 counts and stays**
+  (4.171 V by the scale above); the charger LED stays red and goes green only with the unit switched off (the unit's own load
+  keeps the charger from seeing its end-of-charge current). Unplugged, the cell is at **629** (4.158 V). On the curve that is 97 %
+  charging and **95 % at rest** for a full cell, so the top of the curve probably wants moving (100 % at about 4.16 V rest, not 4.2 V),
+  or the scale is a little low at the top: the meter has not been above 3.997 V. To settle it: a meter on the battery plug at 631
+  charging and at 629 unplugged. The charger offset here is only about 2 counts (13 mV), against 8 counts (48 mV) at 4.0 V and
+  0.3 A: consistent with it following the charge current (it tapers at full), not proven.
 - The PMU channels (`vbat4` and friends) have a different scale and do not fit this line; ignore them.
 - Not measured: under load (JIANT's NOW reading is noisy and sags; compare it with the probe on the same battery state),
   a second unit, a newer unit (flash 0xB36014), the charger LED's colour while measuring, below 3.65 V.
