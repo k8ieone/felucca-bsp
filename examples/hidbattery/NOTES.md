@@ -10,7 +10,7 @@ unless it says otherwise; "unverified" means exactly that.
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | PR sent |
 | fm1-base | `battery-filter-deadzone` | 2fef3b7 | the slow average's `/ 16` dead zone (`device/batt_filter.h`) | PR sent |
 | fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR sent; wants more unit samples |
-| fm1-base | `battery-volts` | 42a0ac3 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
+| fm1-base | `battery-volts` | bbd0866 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
 | felucca-bsp | `hid-battery` | 548f647 | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready, based on upstream 1469240: rebase first |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
 | felucca-bsp | `chargeprobe` | 5d45ebf | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
@@ -45,9 +45,10 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
   6610. So the divider is near 1:2 on a 3.3 V reference; the scale is the same on the cell and on the charger.
 - **622 and 624 counts are 9.4 and 8.6 mV under the line (1.4 and 1.3 counts).** Both were unplugged shortly after a charge; 552 and
   597, the cell long at rest, are on the line, and so is 627, charging. I first read the pair as a 0.2 % drift down at the top, then
-  as a level effect; 627 ruled both out. Hypothesis, not tested: the cell was still settling after the charger came off and the
-  screen's 16-reading average and the meter were read a moment apart. A test: a pair after ten minutes unplugged, the screen number
-  not moving; if it is on the line the hypothesis stands.
+  as a level effect; 627 ruled both out. Probable cause (suggested by k8ieone, then checked against the filter; not tested): the screen
+  shows a 16-reading average (`acc - acc/16 + b` at 10 readings a second, about 1.55 s), so after the charger's ~8 counts go away it
+  is high by 8 x (15/16)^(10 t) counts: 1.4 counts at about 2.7 s, 1.3 at 2.8 s, the size seen if the meter was read a few seconds
+  after unplugging. A test: unplug, wait 10 s or more, then read the meter and the screen; it should be on the line.
 - A free-offset fit (6.496 mV a count + 66 mV, every point within 5 mV, 2.8 standard errors from no offset) fits slightly better,
   but nothing was measured below 3.65 V to check an offset there, and it misses the 627 point by +4.9 mV where the simple line misses by
   0.5: the simple scale stays. (On the earlier 10 points it was 3.6 standard errors: it moved with each point.)
