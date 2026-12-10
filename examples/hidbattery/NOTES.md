@@ -9,11 +9,12 @@ unless it says otherwise; "unverified" means exactly that.
 |---|---|---|---|---|
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | PR sent |
 | fm1-base | `battery-filter-deadzone` | 2fef3b7 | the slow average's `/ 16` dead zone (`device/batt_filter.h`) | PR sent |
+| fm1-base | `battery-filter-wide` | be20924 | the filter PR's fix: the sum 256 times the average (see below) | NOT in the PR yet: k8ieone decides; branch off `battery-filter-deadzone` |
 | fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR sent; wants more unit samples |
 | fm1-base | `battery-volts` | 8e2ca04 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
 | felucca-bsp | `hid-battery` | 548f647 | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready, based on upstream 1469240: rebase first |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
-| felucca-bsp | `chargeprobe` | 6c00abb | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
+| felucca-bsp | `chargeprobe` | c5f9ae1 | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
 | felucca-bsp | `hwtest-power-tools` | bac840c | hwtest readouts, serial dump/diff, PMU ADC channels | local tool |
 | JIANT | `battery-v10` | f053d8f9 | the filter fix and an ABOUT > BATTERY block for V10.9.00 beta | not upstream |
 
@@ -53,17 +54,26 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
   pair is left out. Suggested by k8ieone. Rule for any future reading: after unplugging or plugging in, wait 10 s or more.
 - Earlier ideas that the data have retired: a 0.2 % drift down at the top, a level effect, and an offset (a free fit gave 6.568 mV a count
   + 25 mV, 1.6 standard errors from none, once the unsettled pair was out; it had looked like 3.6 with them in).
-- **Idea (k8ieone, 2026-12-10): get below one count (6.6 mV) by interpolating.** Not by timing the ticks: the filter already holds it.
-  `batt_acc` in `device/batt_filter.h` / `main_fm1.c` is 16 times the average, four fractional bits, and the display rounds it away
-  (`(acc + 8) >> 4`). If the raw readings flicker between two neighbouring counts (the noise acts as a dither), the fraction of the
-  average says where between them the true value is: a raw reading of 563/564 at rest was seen earlier on hwtest, so some flicker
-  exists. With a 16-reading average (about 31 readings' worth) the fraction is good to about 0.1 count (0.6 mV) at best, against the
-  rounding's 1.9 mV rms. If the readings sit on one value there is no fraction to read. Probe v2 (`chargeprobe` 6c00abb) shows the volts
-  from the fraction (about 0.4 mV steps), `cnt=` with a decimal, and `raw_lo=` / `raw_hi=` per second on serial, to find out.
-  It would also end the "about to tick over" ambiguity in the calibration points (558.5, 624.5, 621 above). What it can not fix is
-  the scale (rms residual 2.5 mV now) or the curve (a generic LiPo curve is much coarser than 1 % of charge: 1 count is about 1.3
-  points at the top). If it works, `plat_battery_mv` could use the accumulator (a second getter beside `plat_battery_raw`) in a
-  follow-up, not in the volts PR (the filter PR owns `batt_filter`).
+- **Idea (k8ieone, 2026-12-10): get below one count (6.6 mV) by interpolating.** Not by timing the ticks: the filter's sum holds it.
+  `batt_acc` (`device/batt_filter.h`, `main_fm1.c`) is 16 times the average: four fractional bits, rounded away by `(acc + 8) >> 4`. If
+  the raw readings flicker between two neighbouring counts (noise as a dither), the fraction would say where between them the true
+  value is, good to about 0.1 count (0.6 mV) with a 16-reading average, against rounding's 1.9 mV rms. A raw 563/564 flicker at
+  rest was seen on hwtest, so some may exist. **But the fraction as the filter stands is biased:** `acc - (acc >> 4) + b` stops once
+  `acc >> 4` reaches `b`: from below at exactly 16 b, from above at 16 b + 15. After a drop (605 -> 600, held 40 s) the average
+  rests at 600.94 and **displays 601, one count high for good** (checked on the filter PR's real header, and by simulation: with noise
+  it sits near the upper of the two readings, not between them). Measured on `batt_filter.h` at `battery-filter-deadzone` 2fef3b7, whose
+  comment says it "settles on a constant input exactly": true from below or a fresh start, not after a drop. (Its test allowed one count.)
+  So a reading taken after the input fell (unplugging, discharging) can show one count (6.6 mV) high: this may be part of the
+  scatter in the calibration points, not only the settling lag. **Fix: the sum 256 times the average** (`acc - (acc >> 4) + (b << 4)`,
+  `b << 8` at the start, `(acc + 128) >> 8`): stalls within 15/256 of a count, exact when rounded, from either side, unbiased to
+  0.4 mV under dither (simulated). Branch `battery-filter-wide` (be20924): new tests (every reading 1..1022 settles exactly after
+  drops of 1 to 40; fails 4136 times against the PR's filter). Not pushed into the PR: that is k8ieone's call (it is under review).
+  Probe v2 (`chargeprobe` c5f9ae1) uses the 256x sum and shows the volts from the fraction (about 0.4 mV steps), `cnt=` with a decimal
+  and `raw_lo=` / `raw_hi=` per second, to see whether the raw readings flicker (a fraction needs it). An earlier probe v2 (6c00abb,
+  SHA 62cb52...) used the biased 16x sum: do not use it. If the fraction works, `plat_battery_mv` could use the wider sum (a second
+  getter beside `plat_battery_raw`), in a follow-up. What it cannot fix: the scale (rms residual 2.5 mV) or the curve (1 count is about
+  1.3 points at the top). It would also end the "about to tick over" ambiguity in readings like 558.5, 624.5, 621 above. And the
+  calibration points were taken through the biased filter: points after a drop may be up to 0.94 count high (so up to 6 mV low in mV/count).
 - **On the charger the cell reads high, about 45 mV (7 counts)**: 3.649 V on the cell then 3.693 V just after plugging in (3.65 V);
   3.997 V charging then 3.949 V once unplugged (4.0 V), at about 0.3 A. About 7 points of percentage near the top
   (71-72 % at rest where the charging reading said 79 %). The percentage assumes the cell at rest. The offset presumably depends on
