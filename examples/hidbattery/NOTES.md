@@ -7,20 +7,22 @@ unless it says otherwise; "unverified" means exactly that.
 
 | Repo | Branch | Commit | What | State |
 |---|---|---|---|---|
-| felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | PR sent |
-| fm1-base | `battery-filter-deadzone` | be20924 | the slow average's `/ 16` dead zone (`device/batt_filter.h`), then the sum 256 times the average (2 commits) | PR sent; the second commit pushed 2026-12-10 |
-| fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR sent; wants more unit samples |
-| fm1-base | `battery-volts` | b9d90e2 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; one commit on main (rebased off the filter branch 2026-12-10, independent) |
-| felucca-bsp | `hid-battery` | 548f647 | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready, based on upstream 1469240: rebase first |
+| felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | **MERGED** (hugelton/felucca-bsp#55, merge eb01a61, 2026-12-10) |
+| fm1-base | `battery-filter-deadzone` | be20924 | the slow average's `/ 16` dead zone (`device/batt_filter.h`), then the sum 256 times the average (2 commits) | **MERGED** (charlesvestal/fm1-base#113, merge bbd3347, both commits, 2026-12-10) |
+| fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR open; wants more unit samples; **now conflicts with the merged filter in `device/main_fm1.c`**: needs a rebase onto upstream main |
+| fm1-base | `battery-volts` | db8eb49 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; one commit on upstream main 09dedbe (rebased 2026-12-10, full suite passes) |
+| felucca-bsp | `hid-battery` | a1c8cbc | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready; rebased on upstream eb01a61 2026-12-10 (USB suite and a device build pass) |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
 | felucca-bsp | `chargeprobe` | 29c94cf | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
 | felucca-bsp | `hwtest-power-tools` | bac840c | hwtest readouts, serial dump/diff, PMU ADC channels | local tool |
 | JIANT | `battery-v10` | f053d8f9 | the filter fix and an ABOUT > BATTERY block for V10.9.00 beta | not upstream |
 
-Order I planned: the volts PR (fm1-base) and the HID PR (felucca-bsp) are independent and can go together; the fm1-base
-wiring (a `fm1.toml` option, `usb_hid_battery(plat_battery_percent())` in the main loop, a bsp submodule bump) needs both
-and comes last. The filter and charging branches conflict textually in `device/main_fm1.c`, the volts and charging branches in
-`plat.h`, `plat_host.c` and `tests/battery_app`: whichever merges second needs a small rebase.
+Order: the volts PR (fm1-base) and the HID PR (felucca-bsp) are independent and can go together; the fm1-base wiring (a
+`fm1.toml` option, `usb_hid_battery(plat_battery_percent())` in the main loop, a bsp submodule bump) needs both and comes last.
+Merged on 2026-12-10 (merge commits, not squashed): the felucca-bsp link fix and the whole filter PR (both commits). Remotes: `upstream`
+= charlesvestal/fm1-base and hugelton/felucca-bsp (read-only; the forks' `main` is stale, not synced). The volts branch now conflicts with
+nothing; the charging PR conflicts with the merged filter (`device/main_fm1.c`) and with the volts branch (`plat.h`, `plat_fm1.c`,
+`plat_host.c`, `tests/battery_app`): whichever of those two merges second needs a small rebase.
 
 ## The battery voltage (PB1, `FM1_ADC_BATT`, ADC channel 3)
 
@@ -193,7 +195,7 @@ Flash through m-bootloader MIDI mode (JIANT's installer refuses other custom fir
 - Not yet given: the copyright name for the new files (`GPL-3.0-only OR MPL-2.0` in fm1-base, MPL-2.0 in felucca-bsp), only SPDX lines now.
 
 ## To do
-1. Open the volts PR (fm1-base `battery-volts`): independent of the filter PR now. Say in it: measured 3.65-4.14 V on one unit, the
+1. Open the volts PR (fm1-base `battery-volts`). Say in it: measured 3.65-4.14 V on one unit, the
    percentage is a generic curve with 100 % at the charger's end (628 counts), nothing measured below 3.65 V or under load, the
    charger reads about 45 mV high, and the display average settles about 10 s after a step.
 2. Rebase `hid-battery` on the current upstream main, re-run `tests/run_usb_host_tests.sh`, write the PR text; agree the console + audio case
