@@ -13,15 +13,15 @@
  *              06  P3_ANA_CON6   a register that always reads, the low 3 bits 011 under M-VAVE's bootloader: a row of
  *                                zeros here means the reads fail, not that nothing changed
  *            BATT the battery's ADC reading (PB1's divider, counts of 1023, a 16-reading average), the volts it
- *                 estimates (cyan, 6.61 mV a count, from the average's fraction: 1 mV steps) and a bar
+ *                 estimates (cyan, 6.61 mV a count, from the whole count as fm1-base's plat_battery_mv) and a bar
  *            USB  red: not configured, blinking green: a computer has configured the device; beside it the charge in
  *                 per cent (yellow) from a lithium-polymer cell's curve at rest
  *            bottom left, small: the flash chip's JEDEC id (856014 older units, B36014 newer)
  *   serial   CDC at 115200 8N1 (the rate is ignored): a status line every 250 ms, and h help, p print now, d dump all 256
  *            P33 registers, c last crash, u UBOOT, r reboot. The battery on it: batt= the rounded average, cnt= the same with
- *            its fraction (624.5; the filter's accumulator / 256), mv= the volts from the fraction, mv_rounded= from the whole
- *            count, raw_lo= / raw_hi= the lowest and highest raw reading of the last second (flicker between two counts means
- *            the fraction carries something; one value all the time means it does not)
+ *            its fraction (624.5; the filter's accumulator / 256), mv= the volts from the whole count (the screen's), mv_frac=
+ *            from the fraction (diagnostic), raw_lo= / raw_hi= the lowest and highest raw reading of the last second (flicker
+ *            between two counts means the fraction carries something; one value all the time means it does not)
  *
  * Nothing is written to the power registers: the image reads, draws and sits behind the update entry. Two boots in a row
  * that never reach the main loop's "healthy" point drop into UBOOT, so a bad build can be replaced; the installer
@@ -287,7 +287,7 @@ static void draw_reg(uint32_t r)
     }
     reg_shown[r] = v;
 }
-static void draw_batt(uint32_t v, uint32_t acc) /* the average, counts of 1023: a number and a bar; the volts from its fraction */
+static void draw_batt(uint32_t v)               /* the average, counts of 1023: a number and a bar; the volts from the whole count */
 {
     uint32_t w = v * 232u / 1023u;
     char s[6];
@@ -297,8 +297,8 @@ static void draw_batt(uint32_t v, uint32_t acc) /* the average, counts of 1023: 
         dec_str(s, v);
         text(92, BAT_Y, 3, s, GRN);
     }
-    if (acc && cell_mv16(acc) != mv_shown) {      /* the estimated volts, 3.726V, beside the counts */
-        uint32_t mv = cell_mv16(acc), p = cell_pct(mv);
+    if (v && cell_mv(v) != mv_shown) {            /* the estimated volts, 3.726V, beside the counts, as fm1-base's plat_battery_mv */
+        uint32_t mv = cell_mv(v), p = cell_pct(mv);
         char t[8];
         mv_shown = mv;
         fm1_lcd_fill_rect(150, BAT_Y + 7u, 86, 14, BLK);
@@ -388,9 +388,9 @@ static void status(void)
     putd("batt=", batt_avg);
     putf1("cnt=", batt_acc);                    /* the average with its fraction: 624.5 */
     putd("acc=", batt_acc);
-    putd("mv=", batt_acc ? cell_mv16(batt_acc) : 0);                  /* from the fraction */
-    putd("mv_rounded=", batt_avg ? cell_mv(batt_avg) : 0);            /* from the whole count, as fm1-base's */
-    putd("pct=", batt_acc ? cell_pct(cell_mv16(batt_acc)) : 0);
+    putd("mv=", batt_avg ? cell_mv(batt_avg) : 0);                    /* from the whole count: the screen's, fm1-base's plat_battery_mv */
+    putd("mv_frac=", batt_acc ? cell_mv16(batt_acc) : 0);             /* from the fraction (diagnostic, not on the screen) */
+    putd("pct=", batt_avg ? cell_pct(cell_mv(batt_avg)) : 0);
     putd("raw_lo=", raw_lo);                    /* the raw readings of the last whole second: do they flicker between two counts? */
     putd("raw_hi=", raw_hi);
     puthex("ldo5v=", reg_val[0]); puthex("chgcon=", reg_val[1]); puthex("chgread=", reg_val[2]); puthex("ana6=", reg_val[3]);
@@ -516,7 +516,7 @@ static void app_main(void)
         }
         for (i = 0; i < 4u; i++)
             draw_reg(i);
-        draw_batt(batt_avg, batt_acc);
+        draw_batt(batt_avg);
         draw_usb(now);
         while (ci_r != ci_w) {
             char c = (char)cdc_in[ci_r % CI_N];
