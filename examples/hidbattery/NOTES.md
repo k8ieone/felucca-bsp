@@ -10,10 +10,10 @@ unless it says otherwise; "unverified" means exactly that.
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | PR sent |
 | fm1-base | `battery-filter-deadzone` | 2fef3b7 | the slow average's `/ 16` dead zone (`device/batt_filter.h`) | PR sent |
 | fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR sent; wants more unit samples |
-| fm1-base | `battery-volts` | a435dd8 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
+| fm1-base | `battery-volts` | 42a0ac3 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
 | felucca-bsp | `hid-battery` | 548f647 | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready, based on upstream 1469240: rebase first |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
-| felucca-bsp | `chargeprobe` | 72d77f5 | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
+| felucca-bsp | `chargeprobe` | 5d45ebf | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
 | felucca-bsp | `hwtest-power-tools` | bac840c | hwtest readouts, serial dump/diff, PMU ADC channels | local tool |
 | JIANT | `battery-v10` | f053d8f9 | the filter fix and an ABOUT > BATTERY block for V10.9.00 beta | not upstream |
 
@@ -36,14 +36,21 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
 | 582 | 3.843 V | charging |
 | 605 | 3.997 V | charging (the screen: 3.999 V, 79 %) |
 | 597 | 3.949 V | USB unplugged: it read 599-598, then settled on 597 (the charger was removed at 605) |
-| 624 | 4.116 V | state not recorded (2026-12-10); the highest metered point |
+| 622 | 4.102 V | unplugged (2026-12-10), a while after a charge |
+| 624 | 4.116 V | unplugged (2026-12-10), a while after a charge |
+| 627 | 4.144 V | charging (2026-12-10); the highest metered point |
 
-- A line through zero: **6.610 mV per count** over all nine points (6.613 on the two at rest, 6.611 on the charging ones); eight are
-  within 5 mV (a count is 6.6 mV) and 624 counts is 8.6 mV under the line (1.3 counts, beyond ADC rounding's 3.3 mV). The mV a count
-  drifts down about 0.2 % above 600 counts (6.617 near 563, 6.603 / 6.607 / 6.596 at 582 / 605 / 624): maybe a small ADC
-  non-linearity near full scale, one point, not acted on. Moving the constant to 6.605 only moves the error from the top to the
-  bottom. `BATT_UV_PER_COUNT` stays 6610. So the divider is near 1:2 on a 3.3 V reference. The scale is
-  the same on the cell and on the charger. (An all-points free fit gave +57 mV of offset, 1.7 standard errors from none.)
+- A line through zero: **6.608 mV per count** over all eleven points (6.613 on 552 and 597, which were long at rest, 6.611 on the
+  charging ones); nine are within 5 mV of 6610 (a count is 6.6 mV), 627 counts, the highest, within 0.5 mV. `BATT_UV_PER_COUNT` is
+  6610. So the divider is near 1:2 on a 3.3 V reference; the scale is the same on the cell and on the charger.
+- **622 and 624 counts are 9.4 and 8.6 mV under the line (1.4 and 1.3 counts).** Both were unplugged shortly after a charge; 552 and
+  597, the cell long at rest, are on the line, and so is 627, charging. I first read the pair as a 0.2 % drift down at the top, then
+  as a level effect; 627 ruled both out. Hypothesis, not tested: the cell was still settling after the charger came off and the
+  screen's 16-reading average and the meter were read a moment apart. A test: a pair after ten minutes unplugged, the screen number
+  not moving; if it is on the line the hypothesis stands.
+- A free-offset fit (6.496 mV a count + 66 mV, every point within 5 mV, 2.8 standard errors from no offset) fits slightly better,
+  but nothing was measured below 3.65 V to check an offset there, and it misses the 627 point by +4.9 mV where the simple line misses by
+  0.5: the simple scale stays. (On the earlier 10 points it was 3.6 standard errors: it moved with each point.)
 - **On the charger the cell reads high, about 45 mV (7 counts)**: 3.649 V on the cell then 3.693 V just after plugging in (3.65 V);
   3.997 V charging then 3.949 V once unplugged (4.0 V), at about 0.3 A. About 7 points of percentage near the top
   (71-72 % at rest where the charging reading said 79 %). The percentage assumes the cell at rest. The offset presumably depends on
@@ -54,10 +61,10 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
   charging and **95 % at rest** for a full cell. **Decision (2026-12-09): 100 % is anchored to what the charger leaves, not to
   an assumed voltage**: the curve's 100 % point is 4.15 V (628 counts, one under the rested cell so a count of noise does not show
   99), so 629 at rest and 631 charging both read 100 %, 627 reads 98 % (`BATT_CURVE`'s last entry in `batt_volts.h`, and in
-  `chargeprobe`). `plat_battery_mv` is still the scale's estimate (4.171 V / 4.158 V there, perhaps 5-9 mV less by the drift above).
-  The scale (6610) is not changed. Hypothesis, now weaker: the cell is at 4.18-4.19 V where the charger stops (an inexpensive
-  charging IC stops short of 4.2 V). The 4.116 V at 624 counts, 7 counts below the plateau, extrapolates to about 4.16-4.17 V at
-  631, so the cell at the plateau is probably nearer 4.16-4.17 V; the meter has not been above 4.116 V. The charge current at
+  `chargeprobe`). `plat_battery_mv` is still the scale's estimate (4.171 V / 4.158 V there). The scale (6610) is not changed.
+  Hypothesis, now weaker: the cell is at 4.18-4.19 V where the charger stops (an inexpensive charging IC stops short of 4.2 V). The
+  metered 4.144 V at 627 counts, 4 counts below the plateau and on the line, puts the cell at the plateau at about 4.17 V
+  while charging (4.158 V at rest), not 4.18-4.19; the meter has not been above 4.144 V. The charge current at
   the plateau is about what the FM-1 itself draws (the unit's load keeps the charger from seeing its end-of-charge current, so the
   LED goes green only with the unit off). To settle it: a meter at 631 counts (charging) and 629 (unplugged); change the scale only
   if it disagrees with 4.17 V by more than a few mV, and the curve's last point for another charger or unit.
