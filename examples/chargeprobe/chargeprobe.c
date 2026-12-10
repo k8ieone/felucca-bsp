@@ -13,12 +13,15 @@
  *              06  P3_ANA_CON6   a register that always reads, the low 3 bits 011 under M-VAVE's bootloader: a row of
  *                                zeros here means the reads fail, not that nothing changed
  *            BATT the battery's ADC reading (PB1's divider, counts of 1023, a 16-reading average), the volts it
- *                 estimates (cyan, 6.61 mV a count) and a bar
+ *                 estimates (cyan, 6.61 mV a count, from the average's fraction: 1 mV steps) and a bar
  *            USB  red: not configured, blinking green: a computer has configured the device; beside it the charge in
  *                 per cent (yellow) from a lithium-polymer cell's curve at rest
  *            bottom left, small: the flash chip's JEDEC id (856014 older units, B36014 newer)
  *   serial   CDC at 115200 8N1 (the rate is ignored): a status line every 250 ms, and h help, p print now, d dump all 256
- *            P33 registers, c last crash, u UBOOT, r reboot
+ *            P33 registers, c last crash, u UBOOT, r reboot. The battery on it: batt= the rounded average, cnt= the same with
+ *            its fraction (624.5; the filter's accumulator / 16), mv= the volts from the fraction, mv_rounded= from the whole
+ *            count, raw_lo= / raw_hi= the lowest and highest raw reading of the last second (flicker between two counts means
+ *            the fraction carries something; one value all the time means it does not)
  *
  * Nothing is written to the power registers: the image reads, draws and sits behind the update entry. Two boots in a row
  * that never reach the main loop's "healthy" point drop into UBOOT, so a bad build can be replaced; the installer
@@ -234,6 +237,8 @@ static uint32_t reg_shown[4], batt_shown, bar_shown, usb_shown, mv_shown, pct_sh
  * charger leaves the cell (631 counts charging, 629 unplugged; the cell's own voltage there is not measured above 4.144 V, at 627 counts). */
 #define UV_PER_COUNT 6610u
 static uint32_t cell_mv(uint32_t counts) { return (counts * UV_PER_COUNT + 500u) / 1000u; }
+/* from the average's accumulator, 16 times the average (acc / 16 counts): a fraction of a count, 1 mV steps instead of 6.6 */
+static uint32_t cell_mv16(uint32_t acc) { return (acc * UV_PER_COUNT + 8000u) / 16000u; }
 static uint32_t cell_pct(uint32_t mv)
 {
     static const uint16_t CURVE[10][2] = { { 3000, 0 }, { 3300, 3 }, { 3500, 10 }, { 3600, 20 }, { 3700, 35 },
@@ -279,7 +284,7 @@ static void draw_reg(uint32_t r)
     }
     reg_shown[r] = v;
 }
-static void draw_batt(uint32_t v)               /* the average, counts of 1023: a number and a bar */
+static void draw_batt(uint32_t v, uint32_t acc) /* the average, counts of 1023: a number and a bar; the volts from its fraction */
 {
     uint32_t w = v * 232u / 1023u;
     char s[6];
@@ -289,8 +294,8 @@ static void draw_batt(uint32_t v)               /* the average, counts of 1023: 
         dec_str(s, v);
         text(92, BAT_Y, 3, s, GRN);
     }
-    if (v && cell_mv(v) != mv_shown) {            /* the estimated volts, 3.726V, beside the counts */
-        uint32_t mv = cell_mv(v), p = cell_pct(mv);
+    if (acc && cell_mv16(acc) != mv_shown) {      /* the estimated volts, 3.726V, beside the counts */
+        uint32_t mv = cell_mv16(acc), p = cell_pct(mv);
         char t[8];
         mv_shown = mv;
         fm1_lcd_fill_rect(150, BAT_Y + 7u, 86, 14, BLK);
@@ -358,14 +363,33 @@ static void puthex2(uint32_t v)
     put(' ');
 }
 
-static uint32_t batt_avg;
+static uint32_t batt_avg, batt_acc;              /* the average, rounded; its accumulator (16 times it) */
+static uint32_t raw_lo, raw_hi, raw_min = 0xFFFFu, raw_max, raw_n;   /* the raw readings' lowest and highest, the last whole second */
+static void putf1(const char *k, uint32_t acc)  /* acc / 16 with one decimal (tenths, truncated) */
+{
+    uint32_t t = acc * 10u / 16u;
+    char b[12];
+    uint32_t n = 0;
+    puts_(k);
+    dec_str(b, t / 10u);
+    while (b[n])
+        put(b[n++]);
+    put('.');
+    put((char)('0' + t % 10u));
+    put(' ');
+}
 static void status(void)
 {
     puts_("chargeprobe ");
     putd("ms=", ms);
     putd("batt=", batt_avg);
-    putd("mv=", batt_avg ? cell_mv(batt_avg) : 0);
-    putd("pct=", batt_avg ? cell_pct(cell_mv(batt_avg)) : 0);
+    putf1("cnt=", batt_acc);                    /* the average with its fraction: 624.5 */
+    putd("acc=", batt_acc);
+    putd("mv=", batt_acc ? cell_mv16(batt_acc) : 0);                  /* from the fraction */
+    putd("mv_rounded=", batt_avg ? cell_mv(batt_avg) : 0);            /* from the whole count, as fm1-base's */
+    putd("pct=", batt_acc ? cell_pct(cell_mv16(batt_acc)) : 0);
+    putd("raw_lo=", raw_lo);                    /* the raw readings of the last whole second: do they flicker between two counts? */
+    putd("raw_hi=", raw_hi);
     puthex("ldo5v=", reg_val[0]); puthex("chgcon=", reg_val[1]); puthex("chgread=", reg_val[2]); puthex("ana6=", reg_val[3]);
     putd("p33err=", fm1_p33_timeouts);
     putd("usb_cfg=", usb.config);
@@ -431,7 +455,6 @@ static void command(char c)
 static void app_main(void)
 {
     uint32_t i, last_status = 0, last_bar = 0, last_regs = 0;
-    int32_t batt_acc = 0;
     jedec = fl_jedec();
     flash_ok = jedec == 0x856014u || jedec == 0xB36014u;   /* the 1 MiB parts: Puya P25Q80 (stock), UC25HQ80 (newer units) */
     if (flash_ok)
@@ -469,8 +492,19 @@ static void app_main(void)
             int32_t b = fm1_adc_read(FM1_ADC_BATT);
             last_bar = now;
             if (b > 0) {
-                batt_acc = batt_acc ? batt_acc - (batt_acc >> 4) + b : b << 4;
-                batt_avg = (uint32_t)((batt_acc + 8) >> 4);
+                batt_acc = batt_acc ? batt_acc - (batt_acc >> 4) + (uint32_t)b : (uint32_t)b << 4;
+                batt_avg = (batt_acc + 8u) >> 4;
+                if ((uint32_t)b < raw_min)
+                    raw_min = (uint32_t)b;
+                if ((uint32_t)b > raw_max)
+                    raw_max = (uint32_t)b;
+                if (++raw_n >= 10u) {           /* a whole second: published, started again */
+                    raw_lo = raw_min;
+                    raw_hi = raw_max;
+                    raw_min = 0xFFFFu;
+                    raw_max = 0;
+                    raw_n = 0;
+                }
             }
         }
         if (now - last_regs >= 250u) {
@@ -479,7 +513,7 @@ static void app_main(void)
         }
         for (i = 0; i < 4u; i++)
             draw_reg(i);
-        draw_batt(batt_avg);
+        draw_batt(batt_avg, batt_acc);
         draw_usb(now);
         while (ci_r != ci_w) {
             char c = (char)cdc_in[ci_r % CI_N];

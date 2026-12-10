@@ -38,6 +38,13 @@ Please send the pair: the meter's reading and `BATT`, with the USB state. The es
 Rows that change when USB power comes and goes would be the news. If every row is identical both ways, that says the
 chip cannot see it.
 
+The battery's number has a fraction. The reading is a 16-reading average whose accumulator (16 times it) keeps four more bits than the
+count on the screen. The volts on the screen and `mv=` come from that, in about 0.4 mV steps; `cnt=` is the same average with a
+decimal (`624.5`), `mv_rounded=` the volts from the whole count, and `raw_lo=` / `raw_hi=` the lowest and highest raw reading of the
+last second. If the raw readings flicker between two counts, the fraction is real information (the flicker is a natural dither);
+if they stay on one value, it is not, and the volts move in whole counts of 6.6 mV. After plugging or unplugging, give the average ten
+seconds to settle (its time constant is 1.55 s) before comparing it with a meter.
+
 The serial port (CDC, 115200 8N1) has a status line every 250 ms with the same values as hex (`ldo5v=`, `chgcon=`,
 `chgread=`, `ana6=`, `batt=`, `mv=`, `pct=`, `jedec=`); `d` dumps all 256 registers of the power block, `p` prints now, `c` the last
 crash, `u` UBOOT, `r` reboot.
