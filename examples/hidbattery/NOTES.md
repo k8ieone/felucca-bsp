@@ -74,6 +74,13 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
   getter beside `plat_battery_raw`), in a follow-up. What it cannot fix: the scale (rms residual 2.5 mV) or the curve (1 count is about
   1.3 points at the top). It would also end the "about to tick over" ambiguity in readings like 558.5, 624.5, 621 above. And the
   calibration points were taken through the biased filter: points after a drop may be up to 0.94 count high (so up to 6 mV low in mV/count).
+- **Probe v2 result (k8ieone, 2026-12-10): the fraction is real.** The raw reading flickers between two counts (seen between 627 and
+  628), which dithers the 256x sum. The screen's volts (from the fraction, about 0.4 mV steps) against the meter: about the middle of
+  625 counts, screen 4.131 V, meter 4.127 V (4 mV); a fresh drop to 624, screen 4.127 V while the average caught up (1.55 s), then 4.125 V
+  settled, meter 4.124 V (1 mV). So the sub-count readout agrees with the meter to 1-4 mV, the size of the scale's residual: what limits
+  the accuracy now is the scale and the generic curve, not the ADC's resolution. Conclusion: this is as good as this ADC gets. Not put
+  into the volts PR (it needs the wider sum and a second getter beside `plat_battery_raw`: a follow-up if wanted). The filter fix
+  (`battery-filter-wide`) is separate: the one-count stall after a drop is in the filter PR as it stands.
 - **On the charger the cell reads high, about 45 mV (7 counts)**: 3.649 V on the cell then 3.693 V just after plugging in (3.65 V);
   3.997 V charging then 3.949 V once unplugged (4.0 V), at about 0.3 A. About 7 points of percentage near the top
   (71-72 % at rest where the charging reading said 79 %). The percentage assumes the cell at rest. The offset presumably depends on
