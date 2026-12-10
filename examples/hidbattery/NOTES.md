@@ -8,10 +8,9 @@ unless it says otherwise; "unverified" means exactly that.
 | Repo | Branch | Commit | What | State |
 |---|---|---|---|---|
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | PR sent |
-| fm1-base | `battery-filter-deadzone` | 2fef3b7 | the slow average's `/ 16` dead zone (`device/batt_filter.h`) | PR sent |
-| fm1-base | `battery-filter-wide` | be20924 | the filter PR's fix: the sum 256 times the average (see below) | NOT in the PR yet: k8ieone decides; branch off `battery-filter-deadzone` |
+| fm1-base | `battery-filter-deadzone` | be20924 | the slow average's `/ 16` dead zone (`device/batt_filter.h`), then the sum 256 times the average (2 commits) | PR sent; the second commit pushed 2026-12-10 |
 | fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR sent; wants more unit samples |
-| fm1-base | `battery-volts` | 8e2ca04 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; stacked on the filter branch |
+| fm1-base | `battery-volts` | b9d90e2 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; one commit on main (rebased off the filter branch 2026-12-10, independent) |
 | felucca-bsp | `hid-battery` | 548f647 | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready, based on upstream 1469240: rebase first |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
 | felucca-bsp | `chargeprobe` | c5f9ae1 | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
@@ -66,8 +65,8 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
   So a reading taken after the input fell (unplugging, discharging) can show one count (6.6 mV) high: this may be part of the
   scatter in the calibration points, not only the settling lag. **Fix: the sum 256 times the average** (`acc - (acc >> 4) + (b << 4)`,
   `b << 8` at the start, `(acc + 128) >> 8`): stalls within 15/256 of a count, exact when rounded, from either side, unbiased to
-  0.4 mV under dither (simulated). Branch `battery-filter-wide` (be20924): new tests (every reading 1..1022 settles exactly after
-  drops of 1 to 40; fails 4136 times against the PR's filter). Not pushed into the PR: that is k8ieone's call (it is under review).
+  0.4 mV under dither (simulated). Commit be20924 (branch `battery-filter-wide` points at it too): new tests (every reading 1..1022 settles exactly after
+  drops of 1 to 40; fails 4136 times against the PR's filter). Pushed into the filter PR as its second commit (a plain fast-forward, 2026-12-10), k8ieone's decision.
   Probe v2 (`chargeprobe` c5f9ae1) uses the 256x sum and shows the volts from the fraction (about 0.4 mV steps), `cnt=` with a decimal
   and `raw_lo=` / `raw_hi=` per second, to see whether the raw readings flicker (a fraction needs it). An earlier probe v2 (6c00abb,
   SHA 62cb52...) used the biased 16x sum: do not use it. If the fraction works, `plat_battery_mv` could use the wider sum (a second
@@ -80,7 +79,8 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
   settled, meter 4.124 V (1 mV). So the sub-count readout agrees with the meter to 1-4 mV, the size of the scale's residual: what limits
   the accuracy now is the scale and the generic curve, not the ADC's resolution. Conclusion: this is as good as this ADC gets. Not put
   into the volts PR (it needs the wider sum and a second getter beside `plat_battery_raw`: a follow-up if wanted). The filter fix
-  (`battery-filter-wide`) is separate: the one-count stall after a drop is in the filter PR as it stands.
+  (be20924) is separate and is now the filter PR's second commit. The sub-count readout will be its own later PR, optional, after
+  the volts PR (decided 2026-12-10).
 - **On the charger the cell reads high, about 45 mV (7 counts)**: 3.649 V on the cell then 3.693 V just after plugging in (3.65 V);
   3.997 V charging then 3.949 V once unplugged (4.0 V), at about 0.3 A. About 7 points of percentage near the top
   (71-72 % at rest where the charging reading said 79 %). The percentage assumes the cell at rest. The offset presumably depends on
@@ -187,8 +187,13 @@ Flash through m-bootloader MIDI mode (JIANT's installer refuses other custom fir
 - Not yet given: the copyright name for the new files (`GPL-3.0-only OR MPL-2.0` in fm1-base, MPL-2.0 in felucca-bsp), only SPDX lines now.
 
 ## To do
-1. Rebase `hid-battery` on the current upstream main, re-run `tests/run_usb_host_tests.sh`, write the PR text; agree the console + audio case.
-2. Open the volts PR (fm1-base) once the filter PR's fate is known (rebase it onto main if it should stand alone).
-3. fm1-base wiring PR (toml option, main-loop call, submodule bump, a build error for console + audio).
-4. JIANT: port the HID battery (its own `usb.c`), measure flash; compare its NOW reading against the probe on the same battery.
-5. More samples of `plat_battery_charging` from other units (`chargeprobe`), including flash 0xB36014.
+1. Open the volts PR (fm1-base `battery-volts`): independent of the filter PR now. Say in it: measured 3.65-4.14 V on one unit, the
+   percentage is a generic curve with 100 % at the charger's end (628 counts), nothing measured below 3.65 V or under load, the
+   charger reads about 45 mV high, and the display average settles about 10 s after a step.
+2. Rebase `hid-battery` on the current upstream main, re-run `tests/run_usb_host_tests.sh`, write the PR text; agree the console + audio case
+   with the maintainer (error, or leave HID out of the console configuration).
+3. fm1-base wiring PR (toml option, main-loop call, submodule bump, a build error for console + audio), after the volts and HID PRs.
+4. Later, optional: the sub-count volts (`plat_battery_mv` from the wide sum, a second getter beside `plat_battery_raw`): a separate PR.
+5. JIANT: port the HID battery (its own `usb.c`), measure flash; compare its NOW reading against the probe on the same battery.
+6. More samples of `plat_battery_charging` from other units (`chargeprobe`), including flash 0xB36014; a meter reading of the full
+   cell with the unit off (expected 4.16-4.17 V by the line); a reading below 3.65 V.
