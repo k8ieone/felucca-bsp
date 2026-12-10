@@ -13,7 +13,7 @@ unless it says otherwise; "unverified" means exactly that.
 | fm1-base | `battery-volts` | b9d90e2 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; one commit on main (rebased off the filter branch 2026-12-10, independent) |
 | felucca-bsp | `hid-battery` | 548f647 | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready, based on upstream 1469240: rebase first |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
-| felucca-bsp | `chargeprobe` | c5f9ae1 | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
+| felucca-bsp | `chargeprobe` | 29c94cf | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
 | felucca-bsp | `hwtest-power-tools` | bac840c | hwtest readouts, serial dump/diff, PMU ADC channels | local tool |
 | JIANT | `battery-v10` | f053d8f9 | the filter fix and an ABOUT > BATTERY block for V10.9.00 beta | not upstream |
 
@@ -81,6 +81,12 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
   into the volts PR (it needs the wider sum and a second getter beside `plat_battery_raw`: a follow-up if wanted). The filter fix
   (be20924) is separate and is now the filter PR's second commit. The sub-count readout will be its own later PR, optional, after
   the volts PR (decided 2026-12-10).
+- **Probe as the PRs ship (`chargeprobe` 29c94cf, 2026-12-10):** the filter of `battery-filter-deadzone` be20924 (256x sum), the screen's
+  volts and percentage from the whole count as `plat_battery_mv` / `plat_battery_percent` (volts PR b9d90e2), the fraction on serial as
+  `mv_frac=` only. Checked equal to the real headers: 1.2 million readings (walks, steps, drops, noise) give an identical accumulator
+  and average, and all 1023 counts an identical mV and percentage (the probe's code extracted from the source and compared with
+  `batt_filter.h` / `batt_volts.h`). It re-implements them, it does not call them: an app built from fm1-base itself would exercise
+  the real code path on a device (not built). The earlier probe v2 (c5f9ae1) showed the volts from the fraction.
 - **On the charger the cell reads high, about 45 mV (7 counts)**: 3.649 V on the cell then 3.693 V just after plugging in (3.65 V);
   3.997 V charging then 3.949 V once unplugged (4.0 V), at about 0.3 A. About 7 points of percentage near the top
   (71-72 % at rest where the charging reading said 79 %). The percentage assumes the cell at rest. The offset presumably depends on
