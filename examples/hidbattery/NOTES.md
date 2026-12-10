@@ -10,8 +10,8 @@ unless it says otherwise; "unverified" means exactly that.
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | **MERGED** (hugelton/felucca-bsp#55, merge eb01a61, 2026-12-10) |
 | fm1-base | `battery-filter-deadzone` | be20924 | the slow average's `/ 16` dead zone (`device/batt_filter.h`), then the sum 256 times the average (2 commits) | **MERGED** (charlesvestal/fm1-base#113, merge bbd3347, both commits, 2026-12-10) |
 | fm1-base | `battery-charging-unavailable` | 8f3e054 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR open; wants more unit samples; rebased on upstream 09dedbe 2026-12-10 (one conflict in `main_fm1.c`: kept the merged `batt_acc`, dropped `supply_t`; full suite and device build pass) |
-| fm1-base | `battery-volts` | 096347f | `plat_battery_mv` only (`device/batt_volts.h`): the first of two PRs | calibrated, ready; one commit on upstream main 09dedbe (volts only since 2026-12-10, full suite passes) |
-| fm1-base | `battery-percent` | e0cf915 | `plat_battery_percent` and its curve (`BATT_CURVE`), on top of `battery-volts` | the second PR, after the volts PR: waits for where 0 % is |
+| fm1-base | `battery-volts` | f15d793 | `plat_battery_mv` only (`device/batt_volts.h`): the first of two PRs | calibrated, ready; one commit on upstream main 09dedbe (volts only since 2026-12-10, full suite passes) |
+| fm1-base | `battery-percent` | 8156d4a | `plat_battery_percent` and its curve (`BATT_CURVE`), on top of `battery-volts` | the second PR, after the volts PR: waits for where 0 % is |
 | felucca-bsp | `hid-battery` | a1c8cbc | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready; rebased on upstream eb01a61 2026-12-10 (USB suite and a device build pass) |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
 | felucca-bsp | `chargeprobe` | 29c94cf | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
@@ -62,6 +62,9 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
 | 627 | 4.144 V | charging (2026-12-10); the highest metered point |
 | 621 | 4.104 V | unplugged, discharging, "a fresh drop" (the display had just ticked down from 622: the average about 620.5-621): 4.104 V on the line to within 3 mV (+2.6 at 620.5, -0.8 at 621) |
 
+- **For the volts PR text (2026-12-10): ten points, not eleven.** The 4.127 V reading at 624.5 counts is left out of the PR (it is
+  the same reading as 624 and "624.5" confused): the ten fit at **6.6111 mV per count**, every point within 5 mV (largest 4.6, rms 2.6),
+  a free-offset fit 6.568 + 25 mV (1.4 sigma). The analysis below is on the eleven; the conclusions are the same.
 - A line through zero over the **eleven settled points: 6.6108 mV per count**, every point within 5 mV of 6610 (largest 4.6, rms 2.5 mV;
   a count's rounding alone is 1.9). `BATT_UV_PER_COUNT` is 6610. So the divider is near 1:2 on a 3.3 V reference; the scale is the same
   on the cell and on the charger, from 3.65 V to 4.14 V (552 to 627 counts). Nothing was measured below 3.65 V.
