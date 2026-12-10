@@ -43,10 +43,10 @@ One unit: flash 0x856014 (older, Puya), a DTP704060 cell (2000 mAh, 7.4 Wh), man
 | 627 | 4.144 V | charging (2026-12-10); the highest metered point |
 
 - A line through zero over the **eleven settled points: 6.6108 mV per count**, every point within 5 mV of 6610 (largest 4.6, rms 2.5 mV;
-  a count's rounding alone is 1.9).  is 6610. So the divider is near 1:2 on a 3.3 V reference; the scale is the same
+  a count's rounding alone is 1.9). `BATT_UV_PER_COUNT` is 6610. So the divider is near 1:2 on a 3.3 V reference; the scale is the same
   on the cell and on the charger, from 3.65 V to 4.14 V (552 to 627 counts). Nothing was measured below 3.65 V.
 - **The 622 and 624 readings (4.102 V and 4.116 V) were taken a few seconds after unplugging and are 9 mV under the line (the screen
-  1.4 and 1.3 counts high).** The display is a 16-reading average ( at 10 readings a second, about 1.55 s), so after the
+  1.4 and 1.3 counts high).** The display is a 16-reading average (`acc - acc/16 + b` at 10 readings a second, about 1.55 s), so after the
   charger's ~8 counts go away it is high by 8 x (15/16)^(10 t): 1.4 counts at about 2.7 s, 1.3 at 2.8 s. The same count read settled
   (4.124 V at 624, 4.127 V at 624.5) is on the line to 1 mV: two readings of 624 counts 8 mV apart, the settled one on the line. So the
   pair is left out. Suggested by k8ieone. Rule for any future reading: after unplugging or plugging in, wait 10 s or more.
