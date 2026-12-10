@@ -19,7 +19,7 @@
  *            bottom left, small: the flash chip's JEDEC id (856014 older units, B36014 newer)
  *   serial   CDC at 115200 8N1 (the rate is ignored): a status line every 250 ms, and h help, p print now, d dump all 256
  *            P33 registers, c last crash, u UBOOT, r reboot. The battery on it: batt= the rounded average, cnt= the same with
- *            its fraction (624.5; the filter's accumulator / 16), mv= the volts from the fraction, mv_rounded= from the whole
+ *            its fraction (624.5; the filter's accumulator / 256), mv= the volts from the fraction, mv_rounded= from the whole
  *            count, raw_lo= / raw_hi= the lowest and highest raw reading of the last second (flicker between two counts means
  *            the fraction carries something; one value all the time means it does not)
  *
@@ -237,8 +237,11 @@ static uint32_t reg_shown[4], batt_shown, bar_shown, usb_shown, mv_shown, pct_sh
  * charger leaves the cell (631 counts charging, 629 unplugged; the cell's own voltage there is not measured above 4.144 V, at 627 counts). */
 #define UV_PER_COUNT 6610u
 static uint32_t cell_mv(uint32_t counts) { return (counts * UV_PER_COUNT + 500u) / 1000u; }
-/* from the average's accumulator, 16 times the average (acc / 16 counts): a fraction of a count, 1 mV steps instead of 6.6 */
-static uint32_t cell_mv16(uint32_t acc) { return (acc * UV_PER_COUNT + 8000u) / 16000u; }
+/* from the average's accumulator, 256 times the average (acc / 256 counts): a fraction of a count, 1 mV steps instead of 6.6.
+ * 256 and not fm1-base's 16: with 4 fractional bits the update acc - (acc >> 4) + b stops moving as soon as acc >> 4 equals b, up to
+ * 15/16 of a count high after the input has dropped (601 -> 600 rests at 600.94: the display says 601 for good); with 8 the stall is
+ * 15/256 of a count */
+static uint32_t cell_mv16(uint32_t acc) { return (acc * UV_PER_COUNT + 128000u) / 256000u; }
 static uint32_t cell_pct(uint32_t mv)
 {
     static const uint16_t CURVE[10][2] = { { 3000, 0 }, { 3300, 3 }, { 3500, 10 }, { 3600, 20 }, { 3700, 35 },
@@ -363,11 +366,11 @@ static void puthex2(uint32_t v)
     put(' ');
 }
 
-static uint32_t batt_avg, batt_acc;              /* the average, rounded; its accumulator (16 times it) */
+static uint32_t batt_avg, batt_acc;              /* the average, rounded; its accumulator (256 times it) */
 static uint32_t raw_lo, raw_hi, raw_min = 0xFFFFu, raw_max, raw_n;   /* the raw readings' lowest and highest, the last whole second */
-static void putf1(const char *k, uint32_t acc)  /* acc / 16 with one decimal (tenths, truncated) */
+static void putf1(const char *k, uint32_t acc)  /* acc / 256 with one decimal (tenths, truncated) */
 {
-    uint32_t t = acc * 10u / 16u;
+    uint32_t t = acc * 10u / 256u;
     char b[12];
     uint32_t n = 0;
     puts_(k);
@@ -488,12 +491,12 @@ static void app_main(void)
             guard.pending = 0;
             guard.failed = 0;
         }
-        if (now - last_bar >= 100u) {           /* the battery: ten readings a second, a 16-reading average (as fm1-base's) */
+        if (now - last_bar >= 100u) {           /* the battery: ten readings a second, a 16-reading average (as fm1-base's, but with 8 fractional bits) */
             int32_t b = fm1_adc_read(FM1_ADC_BATT);
             last_bar = now;
             if (b > 0) {
-                batt_acc = batt_acc ? batt_acc - (batt_acc >> 4) + (uint32_t)b : (uint32_t)b << 4;
-                batt_avg = (batt_acc + 8u) >> 4;
+                batt_acc = batt_acc ? batt_acc - (batt_acc >> 4) + ((uint32_t)b << 4) : (uint32_t)b << 8;
+                batt_avg = (batt_acc + 128u) >> 8;
                 if ((uint32_t)b < raw_min)
                     raw_min = (uint32_t)b;
                 if ((uint32_t)b > raw_max)

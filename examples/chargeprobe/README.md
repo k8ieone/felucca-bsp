@@ -38,8 +38,9 @@ Please send the pair: the meter's reading and `BATT`, with the USB state. The es
 Rows that change when USB power comes and goes would be the news. If every row is identical both ways, that says the
 chip cannot see it.
 
-The battery's number has a fraction. The reading is a 16-reading average whose accumulator (16 times it) keeps four more bits than the
-count on the screen. The volts on the screen and `mv=` come from that, in about 0.4 mV steps; `cnt=` is the same average with a
+The battery's number has a fraction. The reading is a 16-reading average whose accumulator (256 times it) keeps eight more bits than the
+count on the screen (fm1-base's keeps four, and its `acc - (acc >> 4) + b` stops up to 15/16 of a count high after the input has
+dropped, so its fraction would mislead; this one stops within 15/256). The volts on the screen and `mv=` come from that, in about 0.4 mV steps; `cnt=` is the same average with a
 decimal (`624.5`), `mv_rounded=` the volts from the whole count, and `raw_lo=` / `raw_hi=` the lowest and highest raw reading of the
 last second. If the raw readings flicker between two counts, the fraction is real information (the flicker is a natural dither);
 if they stay on one value, it is not, and the volts move in whole counts of 6.6 mV. After plugging or unplugging, give the average ten
