@@ -10,7 +10,8 @@ unless it says otherwise; "unverified" means exactly that.
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | **MERGED** (hugelton/felucca-bsp#55, merge eb01a61, 2026-12-10) |
 | fm1-base | `battery-filter-deadzone` | be20924 | the slow average's `/ 16` dead zone (`device/batt_filter.h`), then the sum 256 times the average (2 commits) | **MERGED** (charlesvestal/fm1-base#113, merge bbd3347, both commits, 2026-12-10) |
 | fm1-base | `battery-charging-unavailable` | 8f3e054 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR open; wants more unit samples; rebased on upstream 09dedbe 2026-12-10 (one conflict in `main_fm1.c`: kept the merged `batt_acc`, dropped `supply_t`; full suite and device build pass) |
-| fm1-base | `battery-volts` | db8eb49 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; one commit on upstream main 09dedbe (rebased 2026-12-10, full suite passes) |
+| fm1-base | `battery-volts` | 096347f | `plat_battery_mv` only (`device/batt_volts.h`): the first of two PRs | calibrated, ready; one commit on upstream main 09dedbe (volts only since 2026-12-10, full suite passes) |
+| fm1-base | `battery-percent` | e0cf915 | `plat_battery_percent` and its curve (`BATT_CURVE`), on top of `battery-volts` | the second PR, after the volts PR: waits for where 0 % is |
 | felucca-bsp | `hid-battery` | a1c8cbc | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready; rebased on upstream eb01a61 2026-12-10 (USB suite and a device build pass) |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
 | felucca-bsp | `chargeprobe` | 29c94cf | `examples/chargeprobe`: P33 registers, ADC counts, volts, %, flash id | volunteer tool |
@@ -23,6 +24,22 @@ Merged on 2026-12-10 (merge commits, not squashed): the felucca-bsp link fix and
 = charlesvestal/fm1-base and hugelton/felucca-bsp (read-only; the forks' `main` is stale, not synced). The volts branch conflicts with nothing in upstream;
 the charging PR (rebased) and the volts branch still conflict with each other (`plat.h`, `plat_fm1.c`, `plat_host.c`,
 `tests/battery_app`): whichever of the two merges second needs a small rebase.
+
+## Where 0 % is (open, k8ieone is working it out; 2026-12-10)
+The curve's low end is a generic 3.00 V = 0 %, not measured on a device. Leads, all from the AC79 SDK in the `jiant-jieli` volume (the SDK's
+REFERENCE values; M-VAVE's stock firmware may differ, and which set applies depends on the board's VDDIO supply: unknown for the FM-1):
+- `apps/common/system/app_power_manage.h`: with `CONFIG_INTERNAL_VDDIO_POWER_SUPPLY_ENABLE` direct shutdown at **3.50 V**
+  (`LOW_POWER_SHUTDOWN` 350), "off" at 3.60 V (`LOW_POWER_OFF_VAL`), warning at 3.70 V; without it shutdown at **3.20 V**, off at 3.30 V,
+  warning 3.40 V.
+- `power_manage.c` `get_vbat_percent()`: 0 % at `LOW_POWER_OFF_VAL`, linear up to 4.20 V (100 %), with a weak hook
+  `remap_calculate_vbat_percent` for a custom curve. So the SDK's own 0 % is 3.3 V or 3.6 V, well above 3.0 V.
+- A hardware low-voltage RESET, `vlvd_value` in the board config (`apps/wifi_ipc/board/wl82/board_7911B_develop_aerial.c`: `VLVD_SEL_25V`):
+  options 1.9 to 2.6 V in 0.1 V steps (`p33.h` `VLVD_SEL_*`); the reference board uses 2.5 V.
+- fm1-base's own bars (`plat_battery`, the stock firmware's thresholds): 531 / 561 / 591 counts = 3.51 / 3.71 / 3.91 V by the scale. The lowest,
+  3.51 V, is close to the SDK's 3.50 V shutdown set. Not proof of anything.
+- The pack itself (DTP704060) probably has a protection circuit that cuts at its own voltage (typically 2.4-3.0 V): not measured.
+To find the real cutoff: run a unit down on the probe (it has no shutdown logic) and note the volts where it dies or resets, and what the
+stock firmware does on a discharged unit (where it powers off). Then `BATT_CURVE`'s low end (and `plat_battery`'s bars) follow from that.
 
 ## The battery voltage (PB1, `FM1_ADC_BATT`, ADC channel 3)
 
@@ -195,7 +212,7 @@ Flash through m-bootloader MIDI mode (JIANT's installer refuses other custom fir
 - Not yet given: the copyright name for the new files (`GPL-3.0-only OR MPL-2.0` in fm1-base, MPL-2.0 in felucca-bsp), only SPDX lines now.
 
 ## To do
-1. Open the volts PR (fm1-base `battery-volts`). Say in it: measured 3.65-4.14 V on one unit, the
+1. Open the volts PR (fm1-base `battery-volts`, volts only). The percentage is a second PR (`battery-percent`) once 0 % is known. Say in it: measured 3.65-4.14 V on one unit, the
    percentage is a generic curve with 100 % at the charger's end (628 counts), nothing measured below 3.65 V or under load, the
    charger reads about 45 mV high, and the display average settles about 10 s after a step.
 2. Rebase `hid-battery` on the current upstream main, re-run `tests/run_usb_host_tests.sh`, write the PR text; agree the console + audio case
