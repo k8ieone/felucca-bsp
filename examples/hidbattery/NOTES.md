@@ -9,7 +9,7 @@ unless it says otherwise; "unverified" means exactly that.
 |---|---|---|---|---|
 | felucca-bsp | `hwtest-gc-sections` | af4edf1 | link hwtest with `--gc-sections` | **MERGED** (hugelton/felucca-bsp#55, merge eb01a61, 2026-12-10) |
 | fm1-base | `battery-filter-deadzone` | be20924 | the slow average's `/ 16` dead zone (`device/batt_filter.h`), then the sum 256 times the average (2 commits) | **MERGED** (charlesvestal/fm1-base#113, merge bbd3347, both commits, 2026-12-10) |
-| fm1-base | `battery-charging-unavailable` | 94de0f1 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR open; wants more unit samples; **now conflicts with the merged filter in `device/main_fm1.c`**: needs a rebase onto upstream main |
+| fm1-base | `battery-charging-unavailable` | 8f3e054 | `plat_battery_charging` returns -1 (the chip cannot see USB power) | PR open; wants more unit samples; rebased on upstream 09dedbe 2026-12-10 (one conflict in `main_fm1.c`: kept the merged `batt_acc`, dropped `supply_t`; full suite and device build pass) |
 | fm1-base | `battery-volts` | db8eb49 | `plat_battery_mv`, `plat_battery_percent` (`device/batt_volts.h`) | calibrated, ready; one commit on upstream main 09dedbe (rebased 2026-12-10, full suite passes) |
 | felucca-bsp | `hid-battery` | a1c8cbc | `FELUCCA_HID_BATTERY` in `chip/usb.c`, `tests/hid_test.c` | ready; rebased on upstream eb01a61 2026-12-10 (USB suite and a device build pass) |
 | felucca-bsp | `hidbattery-test` | (this branch) | `examples/hidbattery`: the MASTER knob as the HID battery | test firmware, this file |
@@ -20,9 +20,9 @@ unless it says otherwise; "unverified" means exactly that.
 Order: the volts PR (fm1-base) and the HID PR (felucca-bsp) are independent and can go together; the fm1-base wiring (a
 `fm1.toml` option, `usb_hid_battery(plat_battery_percent())` in the main loop, a bsp submodule bump) needs both and comes last.
 Merged on 2026-12-10 (merge commits, not squashed): the felucca-bsp link fix and the whole filter PR (both commits). Remotes: `upstream`
-= charlesvestal/fm1-base and hugelton/felucca-bsp (read-only; the forks' `main` is stale, not synced). The volts branch now conflicts with
-nothing; the charging PR conflicts with the merged filter (`device/main_fm1.c`) and with the volts branch (`plat.h`, `plat_fm1.c`,
-`plat_host.c`, `tests/battery_app`): whichever of those two merges second needs a small rebase.
+= charlesvestal/fm1-base and hugelton/felucca-bsp (read-only; the forks' `main` is stale, not synced). The volts branch conflicts with nothing in upstream;
+the charging PR (rebased) and the volts branch still conflict with each other (`plat.h`, `plat_fm1.c`, `plat_host.c`,
+`tests/battery_app`): whichever of the two merges second needs a small rebase.
 
 ## The battery voltage (PB1, `FM1_ADC_BATT`, ADC channel 3)
 
