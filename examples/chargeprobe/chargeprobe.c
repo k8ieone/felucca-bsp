@@ -1,31 +1,36 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments (the boot guard, the update entry and the
  * serial console are examples/hwtest's) */
-/* The charger probe for the FM-1: it only reads, and shows what the chip's power registers say. It answers one question:
- * does anything in the chip follow USB power or the charger on this unit? (felucca-bsp and fm1-base's
- * plat_battery_charging take three of them, from the AC79 SDK's p33.h, as the charger's state.)
+/* The charger probe for the FM-1: it only reads, and shows what the chip can tell about USB power or the charger on this unit
+ * (felucca-bsp and fm1-base's plat_battery_charging took three of the power registers, from the AC79 SDK's p33.h, as the charger's
+ * state; on the first unit they stayed 0). A second place to look came from the reverse engineering of the stock firmware
+ * (github.com/AL-255/FM-1-RE, docs/io/07-input.md): about every 512 ms it sets pin 149 (USB D-) as an input and reads bit 1
+ * of 0x51004 (USB_IO_CON1: the pin's level), and keeps the result as a "charger / USB present" flag. Not verified; this probe shows
+ * that register, and the USB lines' own levels, while it runs as a USB device (it does not switch the pin to a plain input as the
+ * stock firmware does).
  *
- *   screen   four rows, each a register of the chip's power block (P33) as eight cells, bit 7 at the left, lit = 1, and
- *            its value in hex at the right:
+ *   screen   five rows, each a register as eight cells, bit 7 at the left, lit = 1, and its value in hex at the right:
  *              A1  P3_LDO5V_CON  bit 5 (cyan) LDO5V_DET: 5 V on the chip's supply pin
  *              1A  P3_CHG_CON0   bit 0 (yellow) CHARGE_EN: the chip's own charger is on
  *              19  P3_CHG_READ   bit 0 (green) the charge-full flag
- *              06  P3_ANA_CON6   a register that always reads, the low 3 bits 011 under M-VAVE's bootloader: a row of
- *                                zeros here means the reads fail, not that nothing changed
+ *              I1  0x51004       USB_IO_CON1, its low byte; bit 1 (cyan) is the pin D-'s level, the flag the stock firmware reads
+ *              SE  0x11800 >> 16 USB_CON0 bits 17 and 16: the single-ended levels of D+ (bit 1) and D- (bit 0)
  *            BATT the battery's ADC reading (PB1's divider, counts of 1023, a 16-reading average), the volts it
  *                 estimates (cyan, 6.61 mV a count, from the whole count as fm1-base's plat_battery_mv) and a bar
  *            USB  red: not configured, blinking green: a computer has configured the device; beside it the charge in
- *                 per cent (yellow) from a lithium-polymer cell's curve at rest
+ *                 per cent (yellow) from a lithium-polymer cell's curve at rest, 0 % at the ADC's floor, 522 counts (3.45 V)
  *            bottom left, small: the flash chip's JEDEC id (856014 older units, B36014 newer)
  *   serial   CDC at 115200 8N1 (the rate is ignored): a status line every 250 ms, and h help, p print now, d dump all 256
  *            P33 registers, c last crash, u UBOOT, r reboot. The battery on it: batt= the rounded average, cnt= the same with
  *            its fraction (624.5; the filter's accumulator / 256), mv= the volts from the whole count (the screen's), mv_frac=
- *            from the fraction (diagnostic), raw_lo= / raw_hi= the lowest and highest raw reading of the last second (flicker
- *            between two counts means the fraction carries something; one value all the time means it does not)
+ *            from the fraction (diagnostic), raw_lo= / raw_hi= the lowest and highest raw reading of the last second. The
+ *            USB lines: io0= 0x51000, io1= 0x51004, line= the D+/D- levels (bit 1, bit 0), ana6= P3_ANA_CON6 (always reads, the low 3
+ *            bits 011 under M-VAVE's bootloader: zeros there mean the P33 reads fail)
  *
- * Nothing is written to the power registers: the image reads, draws and sits behind the update entry. Two boots in a row
- * that never reach the main loop's "healthy" point drop into UBOOT, so a bad build can be replaced; the installer
- * (tools/fm1_install.py, or a web installer) replaces it over USB-MIDI like any firmware. */
+ * Nothing is written to the power registers or to the USB pins' registers beyond what the USB device does for itself; the image
+ * reads, draws and sits behind the update entry. Two boots in a row that never reach the main loop's "healthy" point drop into
+ * UBOOT, so a bad build can be replaced; the installer (tools/fm1_install.py, or a web installer) replaces it over USB-MIDI like
+ * any firmware. */
 #include <stdint.h>
 #define FELUCCA_CDC 1
 #define FELUCCA_OTA 1             /* the update entry: the installer can replace the probe over USB-MIDI */
@@ -149,6 +154,7 @@ static const uint8_t FONT[][7] = {
     { 0, 0, 0, 0, 0, 0x0C, 0x0C },                   /* . */
     { 0x11, 0x11, 0x11, 0x11, 0x0A, 0x0A, 0x04 },    /* V */
     { 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03 },    /* % */
+    { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E },    /* I */
     { 0, 0, 0, 0, 0, 0, 0 },                         /* blank */
 };
 static uint32_t glyph(char c)
@@ -167,8 +173,9 @@ static uint32_t glyph(char c)
     case '.': return 22;
     case 'V': return 23;
     case '%': return 24;
+    case 'I': return 25;
     }
-    return 25;
+    return 26;
 }
 static void text(uint32_t x, uint32_t y, uint32_t sc, const char *s, uint16_t col)
 {
@@ -204,35 +211,45 @@ static void dec_str(char *b, uint32_t v)
     *b = 0;
 }
 
-/* ---- the registers: read four times a second, interrupts off (the P33 bus is shared) ---- */
-static const uint8_t REG_ADDR[4] = { 0xA1, 0x1A, 0x19, 0x06 };   /* P3_LDO5V_CON, P3_CHG_CON0, P3_CHG_READ, P3_ANA_CON6 */
-static const uint8_t REG_BIT[4] = { 5, 0, 0, 8 };                 /* the bit the SDK reads (8: none) */
-static const uint16_t REG_COL[4] = { CYN, YEL, GRN, WHT };
-static const char *const REG_NAME[4] = { "A1", "1A", "19", "06" };
-static uint8_t reg_val[4];
+/* ---- the registers: read four times a second (the power block's with interrupts off: the P33 bus is shared) ---- */
+#define NREG 5
+#define IO_CON0 (*(volatile uint32_t *)(uintptr_t)0x51000u)   /* USB_IO_CON0 (the USB device writes it) */
+#define IO_CON1 (*(volatile uint32_t *)(uintptr_t)0x51004u)   /* USB_IO_CON1: what the stock firmware reads bit 1 of */
+static const uint8_t REG_ADDR[3] = { 0xA1, 0x1A, 0x19 };      /* P3_LDO5V_CON, P3_CHG_CON0, P3_CHG_READ */
+static const uint8_t REG_BIT[NREG] = { 5, 0, 0, 1, 8 };       /* the bit the SDK reads, or the stock firmware (8: none) */
+static const uint16_t REG_COL[NREG] = { CYN, YEL, GRN, CYN, WHT };
+static const char *const REG_NAME[NREG] = { "A1", "1A", "19", "I1", "SE" };
+static uint8_t reg_val[NREG], ana6;
+static uint32_t io0, io1, line;
 static void regs_poll(void)
 {
     uint32_t i;
     fm1_irq_off();
-    for (i = 0; i < 4u; i++)
+    for (i = 0; i < 3u; i++)
         reg_val[i] = fm1_p33_read(REG_ADDR[i]);
+    ana6 = fm1_p33_read(0x06);
     fm1_irq_on();
+    io0 = IO_CON0;
+    io1 = IO_CON1;
+    line = fm1_usb_line();
+    reg_val[3] = (uint8_t)io1;
+    reg_val[4] = (uint8_t)line;
 }
 
 /* ---- layout (240 x 240) ---- */
-#define REG_Y(r) (6u + (r) * 38u)
+#define REG_Y(r) (4u + (r) * 30u)
 #define CELL_X 46u
 #define CELL_W 16u
-#define CELL_H 28u
+#define CELL_H 24u
 #define HEX_X 196u
 #define BAT_Y 156u
 #define BAR_Y 182u
 #define USB_Y 198u
 #define NONE 0x1000u                            /* nothing drawn yet (the screen was cleared) */
-static uint32_t reg_shown[4], batt_shown, bar_shown, usb_shown, mv_shown, pct_shown;
+static uint32_t reg_shown[NREG], batt_shown, bar_shown, usb_shown, mv_shown, pct_shown;
 
 /* the cell's volts and charge from the counts: 6.61 mV a count (a meter on one unit: 3.649 V at 552 counts, 3.726 V at 563,
- * both with the divider near 1:2 on a 3.3 V reference), and a single lithium-polymer cell's curve at rest (the same as
+ * both with the divider near 1:2 on a 3.3 V reference; down to 3.45 V, below which the count stays at 522), and a single lithium-polymer cell's curve at rest (the same as
  * fm1-base's device/batt_volts.h). An estimate: the scale is from one unit, and 100 % starts at 4.15 V (628 counts), where this unit's
  * charger leaves the cell (631 counts charging, 629 unplugged; the cell's own voltage there is not measured above 4.144 V, at 627 counts). */
 #define UV_PER_COUNT 6610u
@@ -242,14 +259,14 @@ static uint32_t cell_mv(uint32_t counts) { return (counts * UV_PER_COUNT + 500u)
  * 15/16 of a count high after the input has dropped (601 -> 600 rests at 600.94: the display says 601 for good); with 8 the stall is
  * 15/256 of a count */
 static uint32_t cell_mv16(uint32_t acc) { return (acc * UV_PER_COUNT + 128000u) / 256000u; }
-static uint32_t cell_pct(uint32_t mv)
+static uint32_t cell_pct(uint32_t mv)           /* 0 % is the ADC's floor, 522 counts (3450 mV); not where the cell is empty */
 {
-    static const uint16_t CURVE[10][2] = { { 3000, 0 }, { 3300, 3 }, { 3500, 10 }, { 3600, 20 }, { 3700, 35 },
-                                           { 3800, 50 }, { 3900, 65 }, { 4000, 80 }, { 4100, 90 }, { 4150, 100 } };
+    static const uint16_t CURVE[8][2] = { { 3450, 0 }, { 3600, 20 }, { 3700, 35 }, { 3800, 50 }, { 3900, 65 },
+                                          { 4000, 80 }, { 4100, 90 }, { 4150, 100 } };
     uint32_t i;
     if (mv <= CURVE[0][0])
         return 0;
-    for (i = 1; i < 10u; i++)
+    for (i = 1; i < 8u; i++)
         if (mv < CURVE[i][0])
             return CURVE[i - 1][1] + (mv - CURVE[i - 1][0]) * (CURVE[i][1] - CURVE[i - 1][1]) / (CURVE[i][0] - CURVE[i - 1][0]);
     return 100;
@@ -260,8 +277,8 @@ static void draw_static(void)
     uint32_t r;
     char b[8];
     fm1_lcd_fill_rect(0, 0, 240, 240, BLK);
-    for (r = 0; r < 4u; r++) {
-        text(4, REG_Y(r) + 4u, 3, REG_NAME[r], WHT);
+    for (r = 0; r < NREG; r++) {
+        text(4, REG_Y(r) + 2u, 3, REG_NAME[r], WHT);
         reg_shown[r] = NONE;
     }
     text(4, BAT_Y, 3, "BATT", WHT);
@@ -281,9 +298,9 @@ static void draw_reg(uint32_t r)
             fm1_lcd_fill_rect(CELL_X + (7u - b) * (CELL_W + 2u), REG_Y(r), CELL_W, CELL_H,
                               !((v >> b) & 1u) ? DIM : b == REG_BIT[r] ? REG_COL[r] : WHT);
     if (d) {
-        fm1_lcd_fill_rect(HEX_X, REG_Y(r) + 4u, 40, 21, BLK);
+        fm1_lcd_fill_rect(HEX_X, REG_Y(r) + 2u, 40, 21, BLK);
         hex_str(s, v, 2);
-        text(HEX_X, REG_Y(r) + 4u, 3, s, WHT);
+        text(HEX_X, REG_Y(r) + 2u, 3, s, WHT);
     }
     reg_shown[r] = v;
 }
@@ -393,7 +410,8 @@ static void status(void)
     putd("pct=", batt_avg ? cell_pct(cell_mv(batt_avg)) : 0);
     putd("raw_lo=", raw_lo);                    /* the raw readings of the last whole second: do they flicker between two counts? */
     putd("raw_hi=", raw_hi);
-    puthex("ldo5v=", reg_val[0]); puthex("chgcon=", reg_val[1]); puthex("chgread=", reg_val[2]); puthex("ana6=", reg_val[3]);
+    puthex("ldo5v=", reg_val[0]); puthex("chgcon=", reg_val[1]); puthex("chgread=", reg_val[2]); puthex("ana6=", ana6);
+    puthex("io0=", io0); puthex("io1=", io1); putd("line=", line);        /* the USB pins: 0x51000, 0x51004, D+ (2) and D- (1) levels */
     putd("p33err=", fm1_p33_timeouts);
     putd("usb_cfg=", usb.config);
     puthex("jedec=", jedec);
@@ -514,7 +532,7 @@ static void app_main(void)
             last_regs = now;
             regs_poll();
         }
-        for (i = 0; i < 4u; i++)
+        for (i = 0; i < NREG; i++)
             draw_reg(i);
         draw_batt(batt_avg);
         draw_usb(now);
