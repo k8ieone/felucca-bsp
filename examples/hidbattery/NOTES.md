@@ -25,6 +25,20 @@ Merged on 2026-12-10 (merge commits, not squashed): the felucca-bsp link fix and
 the charging PR (rebased) and the volts branch still conflict with each other (`plat.h`, `plat_fm1.c`, `plat_host.c`,
 `tests/battery_app`): whichever of the two merges second needs a small rebase.
 
+## The ADC floor (2026-12-11, k8ieone's unit)
+Found the unit dead, the pack at 0 V at its terminals. There is a small protection board on the cell (three wires soldered), so the
+pack has its own cutoff and opens the terminals; the cell inside was about 3.1 V. Firmware has no cutoff.
+- After a few seconds on the charger the probe read **523** counts with the cell at ~3.100 V (meter). Unplugged, the cell fell from 3.1 to
+  3.012 V while the reading stayed **523/524**: the ADC is flat below some point. On the charger with the cell at 3.370 V it flickered
+  **522/523** (the linear scale would give ~510 there, so ~13 counts high: charger offset or already pinned).
+- Hypothesis (untested): the ADC reference (3.3 V rail) comes from the battery and follows it down once the cell is near 3.4-3.5 V, so the
+  count stays near 523 (0.51 of full scale). By the scale 523 = 3.46 V; fm1-base's lowest bar (531) = 3.51 V is just above.
+- So `plat_battery_mv` is only valid above about 3.5 V (it reads ~3.46 V when the cell is at 3.0 V), and the percentage cannot resolve
+  below it: 0 % should be at the floor (~523-525 counts), not the generic 3.0 V.
+- To do: the knee. With the charger unplugged and settled (>= 10 s), counts vs meter at ~3.40, 3.45, 3.50, 3.55, 3.60 V; the meter reading
+  where the count leaves 523 is the knee. Do not run the pack down again on purpose (below ~2.5 V is damaging); treat a pack that went
+  to 0 V as worn.
+
 ## Where 0 % is (open, k8ieone is working it out; 2026-12-10)
 The curve's low end is a generic 3.00 V = 0 %, not measured on a device. Leads, all from the AC79 SDK in the `jiant-jieli` volume (the SDK's
 REFERENCE values; M-VAVE's stock firmware may differ, and which set applies depends on the board's VDDIO supply: unknown for the FM-1):
